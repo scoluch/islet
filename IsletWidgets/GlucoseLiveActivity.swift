@@ -6,6 +6,7 @@ import WidgetKit
 @main
 struct IsletWidgetsBundle: WidgetBundle {
     var body: some Widget {
+        GlucoseWidget()
         GlucoseLiveActivity()
     }
 }

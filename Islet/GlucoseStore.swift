@@ -3,6 +3,7 @@ import Foundation
 import IsletKit
 import Observation
 import os
+import WidgetKit
 
 /// App state: account, readings, settings, polling. Drives the Live Activity after every refresh.
 @MainActor @Observable
@@ -15,9 +16,23 @@ final class GlucoseStore {
         case signedOut
         case demo
         case live(username: String, region: DexcomRegion)
+
+        var shared: SharedStore.Mode {
+            switch self {
+            case .signedOut: .signedOut
+            case .demo: .demo
+            case .live: .live
+            }
+        }
     }
 
-    private(set) var mode: Mode = .signedOut
+    private(set) var mode: Mode = .signedOut {
+        didSet {
+            guard mode != oldValue else { return }
+            SharedStore.mode = mode.shared
+            reloadWidgets()
+        }
+    }
     private(set) var readings: [GlucoseReading] = []
     private(set) var isRefreshing = false
     private(set) var lastError: String?
@@ -26,6 +41,8 @@ final class GlucoseStore {
         didSet {
             guard settings != oldValue else { return }
             if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: Keys.settings) }
+            SharedStore.settings = settings
+            reloadWidgets()
             if case .live = mode { server.updateSettings(settings) }
             Task { await syncActivity() }
         }
@@ -57,6 +74,10 @@ final class GlucoseStore {
                 .flatMap { try? JSONDecoder().decode([GlucoseReading].self, from: $0) } ?? []
         }
         server.startObserving()
+        // Bring the widgets up to date, including after updating from a version without them.
+        SharedStore.mode = mode.shared
+        SharedStore.settings = settings
+        if case .live = mode { SharedStore.merge(readings) }
     }
 
     /// The push server owns the Live Activity lifecycle when it's configured for a real account.
@@ -79,6 +100,8 @@ final class GlucoseStore {
         let client = DexcomShareClient(credentials: credentials)
         try await client.authenticate()
         try Keychain.save(credentials)
+        Keychain.session = nil
+        SharedStore.readings = []
         await server.register(credentials: credentials, settings: settings)
         defaults.set(false, forKey: Keys.demo)
         self.client = client
@@ -101,6 +124,7 @@ final class GlucoseStore {
         stopPolling()
         if case .live = mode { Task { [server] in await server.unregister() } }
         Keychain.delete()
+        SharedStore.readings = []
         defaults.set(false, forKey: Keys.demo)
         defaults.removeObject(forKey: Keys.cache)
         client = nil
@@ -125,8 +149,11 @@ final class GlucoseStore {
                 readings = DemoData.readings()
             case .live:
                 guard let client else { return }
+                let before = readings.last?.date
                 readings = try await fetch(using: client)
                 if let data = try? JSONEncoder().encode(readings) { defaults.set(data, forKey: Keys.cache) }
+                SharedStore.merge(readings)
+                if readings.last?.date != before { reloadWidgets() }
             }
             lastError = nil
         } catch {
@@ -206,6 +233,10 @@ final class GlucoseStore {
         guard let latest else { return 60 }
         let due = latest.date.addingTimeInterval(5 * 60 + 20).timeIntervalSinceNow
         return due > 5 ? min(due, 300) : 30
+    }
+
+    private func reloadWidgets() {
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     // MARK: Background

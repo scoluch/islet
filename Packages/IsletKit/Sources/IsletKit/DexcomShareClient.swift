@@ -53,6 +53,17 @@ public struct DexcomCredentials: Codable, Equatable, Sendable {
     }
 }
 
+/// A signed-in Share session. The session ID expires; the account ID doesn't.
+public struct DexcomSession: Codable, Equatable, Sendable {
+    public var accountID: String
+    public var sessionID: String
+
+    public init(accountID: String, sessionID: String) {
+        self.accountID = accountID
+        self.sessionID = sessionID
+    }
+}
+
 public enum DexcomError: Error, LocalizedError, Equatable {
     case invalidCredentials
     case accountNotFound
@@ -95,9 +106,18 @@ public actor DexcomShareClient {
     public static let maxMinutes = 1440
     public static let maxCount = 288
 
-    public init(credentials: DexcomCredentials, urlSession: URLSession = .shared) {
+    /// - Parameter session: a session from an earlier client, to skip signing in; it's replaced if it has expired.
+    public init(credentials: DexcomCredentials, session: DexcomSession? = nil, urlSession: URLSession = .shared) {
         self.credentials = credentials
         self.urlSession = urlSession
+        accountID = session?.accountID
+        sessionID = session?.sessionID
+    }
+
+    /// The current session, once signed in.
+    public var session: DexcomSession? {
+        guard let accountID, let sessionID else { return nil }
+        return DexcomSession(accountID: accountID, sessionID: sessionID)
     }
 
     /// Sign in and establish a session. Throws `DexcomError` on failure.
