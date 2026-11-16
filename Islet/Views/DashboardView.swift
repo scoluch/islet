@@ -27,7 +27,8 @@ struct DashboardView: View {
                             .foregroundStyle(Palette.accent)
                     }
 
-                    HeroView(readings: store.readings, settings: store.settings, alerts: store.alerts)
+                    HeroView(readings: store.readings, settings: store.settings, alerts: store.alerts,
+                             iob: store.pump?.iob)
                         .padding(.top, 8)
                         .padding(.bottom, 12)
 
@@ -36,6 +37,9 @@ struct DashboardView: View {
                     }
 
                     chartCard
+                    if let pump = store.pump {
+                        PumpCard(pump: pump)
+                    }
                     StatsCard(readings: store.readings, settings: store.settings, range: range)
                     LiveActivityCard()
                 }
@@ -72,7 +76,8 @@ struct DashboardView: View {
                 RangePicker(selection: $range)
             }
             TimelineView(.periodic(from: .now, by: 60)) { context in
-                GlucoseChart(readings: store.readings, settings: store.settings, range: range, now: context.date)
+                GlucoseChart(readings: store.readings, settings: store.settings, range: range, now: context.date,
+                             boluses: store.pump?.boluses ?? [])
                     .frame(height: 260)
             }
         }
@@ -86,6 +91,7 @@ struct HeroView: View {
     let readings: [GlucoseReading]
     let settings: IsletSettings
     let alerts: [AlertKind]
+    var iob: PumpSnapshot.IOB?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -158,6 +164,17 @@ struct HeroView: View {
                     .font(.footnote)
                     .foregroundStyle(.tertiary)
                     .padding(.top, 2)
+            }
+
+            // Insulin on board, from the pump; hidden once it's more than 15 minutes old.
+            if let iob, now.timeIntervalSince1970 - Double(iob.at) < 15 * 60 {
+                Label("\(PumpCard.units(iob.units)) U on board", systemImage: "drop.fill")
+                    .font(.system(.footnote, design: .rounded).weight(.semibold))
+                    .foregroundStyle(Palette.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Palette.accent.opacity(0.12), in: Capsule())
+                    .padding(.top, 8)
             }
         }
         .frame(maxWidth: .infinity)

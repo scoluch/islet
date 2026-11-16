@@ -28,6 +28,8 @@ struct GlucoseChart: View {
     let settings: IsletSettings
     let range: ChartRange
     var now: Date = .now
+    /// Shown as markers along the bottom, sized by dose.
+    var boluses: [PumpSnapshot.Bolus] = []
 
     @State private var selectedDate: Date?
 
@@ -59,6 +61,15 @@ struct GlucoseChart: View {
         }
     }
 
+    private var visibleBoluses: [PumpSnapshot.Bolus] {
+        boluses.filter { xDomain.contains($0.date) }
+    }
+
+    /// Just above the bottom of the plot, below any plausible reading.
+    private var bolusLane: Double {
+        yDomain.lowerBound + (yDomain.upperBound - yDomain.lowerBound) * 0.035
+    }
+
     private var selected: GlucoseReading? {
         guard let selectedDate else { return nil }
         return visible.min { abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate)) }
@@ -82,6 +93,20 @@ struct GlucoseChart: View {
             RuleMark(y: .value("Target low", unit.convert(Double(settings.targetLow))))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 5]))
                 .foregroundStyle(Palette.low.opacity(0.5))
+
+            ForEach(visibleBoluses) { bolus in
+                PointMark(x: .value("Bolus", bolus.date), y: .value("Bolus", bolusLane))
+                    .symbol(.triangle)
+                    .symbolSize(bolus.auto ? 28 : 50 + 18 * min(bolus.units, 10))
+                    .foregroundStyle(Palette.accent.opacity(bolus.auto ? 0.45 : 0.95))
+                    .annotation(position: .top, spacing: 2) {
+                        if !bolus.auto {
+                            Text(PumpCard.units(bolus.units))
+                                .font(.system(size: 9, weight: .bold, design: .rounded))
+                                .foregroundStyle(Palette.accent)
+                        }
+                    }
+            }
         }
         .chartXScale(domain: xDomain)
         .chartYScale(domain: yDomain)

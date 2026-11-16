@@ -160,3 +160,53 @@ import Testing
         #expect(readings.contains { $0.value > 180 })
     }
 }
+
+/// Vectors are pumpX2's own captured packets (`messages/src/test`).
+@Suite struct PumpFramingTests {
+    private func bytes(_ hex: String) -> [UInt8] {
+        stride(from: 0, to: hex.count, by: 2).map {
+            let i = hex.index(hex.startIndex, offsetBy: $0)
+            return UInt8(hex[i..<hex.index(i, offsetBy: 2)], radix: 16)!
+        }
+    }
+
+    @Test func reassemblesSingleChunk() throws {
+        var a = PumpPacketAssembler()
+        let m = try #require(try a.feed(bytes("0032233208c87c131c7b0001ff5eb5")))
+        #expect(m.opcode == 35)
+        #expect(m.txId == 0x32)
+        #expect(m.cargoHex == "c87c131c7b0001ff")
+    }
+
+    @Test func reassemblesMultipleChunks() throws {
+        var a = PumpPacketAssembler()
+        #expect(try a.feed(bytes("02beaabe2901000001e0012003204e000064000a")) == nil)
+        #expect(try a.feed(bytes("01be001f4f2c47203ab6442634108746c361cf93")) == nil)
+        let m = try #require(try a.feed(bytes("00be6a4346676362e432e2f4")))
+        #expect(m.opcode == -86)
+        #expect(m.txId == 0xBE)
+        #expect(m.cargo.count == 0x29)
+    }
+
+    @Test func rejectsBadCRC() {
+        var a = PumpPacketAssembler()
+        #expect(throws: PumpFramingError.badCRC) { try a.feed(bytes("0032233208c87c131c7b0001ff5eb6")) }
+    }
+
+    @Test func dropsInterruptedTransaction() throws {
+        var a = PumpPacketAssembler()
+        #expect(try a.feed(bytes("02beaabe2901000001e0012003204e000064000a")) == nil)
+        // A different transaction starts; the partial one is dropped and the new one decodes.
+        let m = try #require(try a.feed(bytes("0032233208c87c131c7b0001ff5eb5")))
+        #expect(m.opcode == 35)
+    }
+
+    @Test func decodesServerSnapshot() throws {
+        let json = #"{"available":true,"updatedAt":1700000000,"iob":{"units":2.5,"at":1700000000},"boluses":[{"id":7,"units":0.3,"at":1699999000,"auto":true}],"currentBolus":null,"basal":null,"cartridge":null,"battery":{"percent":60,"at":1699990000},"cgmSession":null}"#
+        let s = try JSONDecoder().decode(PumpSnapshot.self, from: Data(json.utf8))
+        #expect(s.iob?.units == 2.5)
+        #expect(s.lastBolus?.auto == true)
+        #expect(s.battery?.percent == 60)
+        #expect(try JSONDecoder().decode(PumpSnapshot.self, from: Data(#"{"available":false}"#.utf8)).boluses.isEmpty)
+    }
+}

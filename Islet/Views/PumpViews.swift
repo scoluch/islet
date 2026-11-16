@@ -1,0 +1,223 @@
+import IsletKit
+import SwiftUI
+
+// MARK: - Role
+
+/// Chooses whether this phone only views glucose or is the one paired with the insulin pump.
+/// Shown on the sign-in screen; Settings has the same choice.
+struct RolePicker: View {
+    @Environment(GlucoseStore.self) private var store
+
+    var body: some View {
+        let link = store.pumpLink
+        VStack(alignment: .leading, spacing: 8) {
+            Text("THIS PHONE")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .tracking(0.6)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                ForEach(DeviceRole.allCases) { role in
+                    option(role, selected: link.role == role) { link.setRole(role) }
+                }
+            }
+            Text(link.role.explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .animation(.snappy, value: link.role)
+        }
+    }
+
+    private func option(_ role: DeviceRole, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: role.symbol)
+                    .font(.system(size: 20, weight: .semibold))
+                Text(role.label)
+                    .font(.system(.footnote, design: .rounded).weight(.semibold))
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .foregroundStyle(selected ? Palette.accent : .secondary)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(selected ? Palette.accent : Theme.fieldStroke, lineWidth: selected ? 1.5 : 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+extension DeviceRole {
+    var symbol: String {
+        switch self {
+        case .viewer: "iphone"
+        case .pump: "syringe"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .viewer:
+            "Shows glucose from Dexcom, plus insulin on board and boluses when the phone paired with the pump shares them."
+        case .pump:
+            "Also listens to your t:slim X2 through the Tandem app on this phone, in the background, and shares insulin on board and boluses with your other devices. Keep the Tandem app installed and running."
+        }
+    }
+}
+
+extension PumpListener.State {
+    var label: String {
+        switch self {
+        case .bluetoothOff: "Bluetooth is off"
+        case .unauthorized: "Bluetooth not allowed"
+        case .searching: "Looking for the pump"
+        case .waiting: "Waiting for the pump"
+        case .listening: "Listening"
+        }
+    }
+}
+
+// MARK: - Settings
+
+struct PumpSettingsSection: View {
+    @Environment(GlucoseStore.self) private var store
+
+    var body: some View {
+        let link = store.pumpLink
+        Section {
+            Picker("This phone", selection: Binding(get: { link.role }, set: { link.setRole($0) })) {
+                ForEach(DeviceRole.allCases) { Text($0.label).tag($0) }
+            }
+            if link.role == .pump {
+                LabeledContent("Pump", value: link.listenerState?.label ?? "Starting")
+                if let date = link.lastMessageAt {
+                    LabeledContent("Last heard") { Text(date, style: .relative) + Text(" ago") }
+                }
+                if let date = link.lastUploadAt {
+                    LabeledContent("Last shared") { Text(date, style: .relative) + Text(" ago") }
+                }
+                if link.pendingCount > 0 {
+                    LabeledContent("Waiting to share", value: "\(link.pendingCount)")
+                }
+                if let error = link.lastError {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.low)
+                }
+            }
+        } header: {
+            Text("Insulin pump")
+        } footer: {
+            Text(link.role == .pump
+                 ? "Islet listens while the Tandem app is connected to the pump and wakes up by itself when it reconnects. Don't force-quit Islet, or it stops until you open it again. Profiles and pump settings stay on this phone; insulin on board, boluses, basal, cartridge and battery go to your push server."
+                 : "Choose “Paired with the pump” on the phone that runs the Tandem app. Every phone signed in to this Dexcom account then shows the pump's data.")
+        }
+    }
+}
+
+// MARK: - Dashboard
+
+/// Insulin on board, the last bolus, basal, cartridge and battery.
+struct PumpCard: View {
+    let pump: PumpSnapshot
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let now = context.date
+            let stale = pump.isStale(now: now)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Label("Pump", systemImage: "syringe")
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let updated = pump.updated {
+                        Text(stale ? "Last heard \(HeroView.age(of: updated, now: now).lowercased())"
+                                   : HeroView.age(of: updated, now: now))
+                            .font(.caption)
+                            .foregroundStyle(stale ? AnyShapeStyle(Palette.high) : AnyShapeStyle(.tertiary))
+                    }
+                }
+
+                HStack(alignment: .top, spacing: 0) {
+                    metric("On board", pump.iob.map { Self.units($0.units) } ?? "–", "U")
+                    lastBolus(now: now)
+                    metric("Basal", pump.basal.map { Self.units($0.unitsPerHour) } ?? "–", "U/h")
+                }
+                .opacity(stale ? 0.55 : 1)
+
+                if pump.cartridge != nil || pump.battery != nil {
+                    Divider().overlay(Theme.hairline)
+                    HStack(spacing: 16) {
+                        if let cartridge = pump.cartridge {
+                            Label("\(Int(cartridge.units.rounded())) U left", systemImage: "cylinder.split.1x2")
+                        }
+                        if let battery = pump.battery {
+                            Label("\(battery.percent)%", systemImage: Self.batterySymbol(battery.percent))
+                        }
+                        Spacer()
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .card()
+    }
+
+    @ViewBuilder
+    private func lastBolus(now: Date) -> some View {
+        if let bolus = pump.lastBolus {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Last bolus")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(Self.units(bolus.units))
+                        .font(.system(.title3, design: .rounded).weight(.semibold))
+                        .monospacedDigit()
+                    Text("U").font(.caption).foregroundStyle(.secondary)
+                }
+                Text(bolus.auto ? "Auto · \(HeroView.age(of: bolus.date, now: now))" : HeroView.age(of: bolus.date, now: now))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            metric("Last bolus", "–", "")
+        }
+    }
+
+    private func metric(_ title: String, _ value: String, _ unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value)
+                    .font(.system(.title3, design: .rounded).weight(.semibold))
+                    .monospacedDigit()
+                if !unit.isEmpty {
+                    Text(unit).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static func units(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    private static func batterySymbol(_ percent: Int) -> String {
+        switch percent {
+        case ..<13: "battery.0percent"
+        case ..<38: "battery.25percent"
+        case ..<63: "battery.50percent"
+        case ..<88: "battery.75percent"
+        default: "battery.100percent"
+        }
+    }
+}

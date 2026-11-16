@@ -1,10 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
+import type { Account } from "./account";
 import {
   activityState, ALERT_TITLES, announce, decide, describe, evaluate, isStale, normalizeSettings, STALE_AFTER,
   type ActivityState, type AlertHistory, type AlertKind, type Reading, type Settings,
 } from "./alerts";
 import { payload, sendLiveActivity, type ApnsConfig, type ApnsEnvironment, type LiveActivityEvent } from "./apns";
 import { DexcomClient, DexcomError, isRegion, type Credentials, type Session } from "./dexcom";
+import type { PumpView } from "./pumpstate";
 import { open, seal } from "./secrets";
 import type { Env } from "./index";
 
@@ -155,6 +157,30 @@ export class Device extends DurableObject<Env> {
   async pollNow(): Promise<Record<string, unknown>> {
     await this.poll();
     return this.status();
+  }
+
+  // MARK: Pump data
+  // Pump data belongs to the Dexcom account, so every phone signed in to it shares one Account.
+
+  /** From the account's pump phone: messages it overheard from the pump (see pumpstate.ts). */
+  async pumpIngest(body: unknown): Promise<Result<{ accepted: number }>> {
+    const account = await this.account();
+    if (!account.ok) return account;
+    return account.value.ingest(body);
+  }
+
+  async pumpView(debug = false): Promise<Result<PumpView>> {
+    const account = await this.account();
+    if (!account.ok) return account;
+    return { ok: true, value: await account.value.view(debug) };
+  }
+
+  private async account(): Promise<Result<DurableObjectStub<Account>>> {
+    const st = await this.load();
+    if (!st) return { ok: false, status: 404, error: "Device not registered" };
+    const accountId = st.session.accountId?.toLowerCase();
+    if (!accountId) return { ok: false, status: 409, error: "No Dexcom account ID yet: the server hasn't signed in to Dexcom for this device" };
+    return { ok: true, value: this.env.ACCOUNTS.get(this.env.ACCOUNTS.idFromName(accountId)) };
   }
 
   // MARK: Polling

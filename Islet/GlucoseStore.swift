@@ -34,6 +34,8 @@ final class GlucoseStore {
         }
     }
     private(set) var readings: [GlucoseReading] = []
+    /// Pump data for this Dexcom account, shared by its pump phone (possibly this one).
+    private(set) var pump: PumpSnapshot?
     private(set) var isRefreshing = false
     private(set) var lastError: String?
 
@@ -49,7 +51,9 @@ final class GlucoseStore {
     }
 
     let activity = LiveActivityController()
-    let server = ServerSync()
+    let server: ServerSync
+    /// Listens to the insulin pump and shares its data, when this phone is the pump phone.
+    let pumpLink: PumpLink
 
     private var client: DexcomShareClient?
     private var pollTask: Task<Void, Never>?
@@ -60,9 +64,15 @@ final class GlucoseStore {
         static let settings = "settings"
         static let demo = "demoMode"
         static let cache = "readingsCache"
+        static let pump = "pumpCache"
     }
 
     private init() {
+        let server = ServerSync()
+        self.server = server
+        // Created at launch: when iOS relaunches Islet in the background for the pump, this is
+        // what restores the Bluetooth connection.
+        pumpLink = PumpLink(server: server)
         settings = defaults.data(forKey: Keys.settings)
             .flatMap { try? JSONDecoder().decode(IsletSettings.self, from: $0) } ?? IsletSettings()
         if defaults.bool(forKey: Keys.demo) {
@@ -72,8 +82,14 @@ final class GlucoseStore {
             mode = .live(username: credentials.username, region: credentials.region)
             readings = defaults.data(forKey: Keys.cache)
                 .flatMap { try? JSONDecoder().decode([GlucoseReading].self, from: $0) } ?? []
+            pump = defaults.data(forKey: Keys.pump).flatMap { try? JSONDecoder().decode(PumpSnapshot.self, from: $0) }
         }
         server.startObserving()
+        pumpLink.canUpload = { [unowned self] in
+            if case .live = mode { return true }
+            return false
+        }
+        pumpLink.onUploaded = { [unowned self] in Task { await refreshPump() } }
         // Bring the widgets up to date, including after updating from a version without them.
         SharedStore.mode = mode.shared
         SharedStore.settings = settings
@@ -106,9 +122,11 @@ final class GlucoseStore {
         defaults.set(false, forKey: Keys.demo)
         self.client = client
         readings = []
+        pump = nil
         lastError = nil
         mode = .live(username: credentials.username, region: region)
         startPolling()
+        pumpLink.flushSoon()
     }
 
     func startDemo() {
@@ -127,8 +145,10 @@ final class GlucoseStore {
         SharedStore.readings = []
         defaults.set(false, forKey: Keys.demo)
         defaults.removeObject(forKey: Keys.cache)
+        defaults.removeObject(forKey: Keys.pump)
         client = nil
         readings = []
+        pump = nil
         lastError = nil
         mode = .signedOut
         Task { await activity.stop() }
@@ -147,6 +167,7 @@ final class GlucoseStore {
                 return
             case .demo:
                 readings = DemoData.readings()
+                pump = DemoData.pump()
             case .live:
                 guard let client else { return }
                 let before = readings.last?.date
@@ -154,6 +175,7 @@ final class GlucoseStore {
                 if let data = try? JSONEncoder().encode(readings) { defaults.set(data, forKey: Keys.cache) }
                 SharedStore.merge(readings)
                 if readings.last?.date != before { reloadWidgets() }
+                await refreshPump()
             }
             lastError = nil
         } catch {
@@ -161,6 +183,13 @@ final class GlucoseStore {
             lastError = error.localizedDescription
         }
         await syncActivity()
+    }
+
+    /// Fetches this account's pump data from the push server.
+    func refreshPump() async {
+        guard isServerManaged, let snapshot = await server.fetchPump() else { return }
+        pump = snapshot.available ? snapshot : nil
+        defaults.set(pump.flatMap { try? JSONEncoder().encode($0) }, forKey: Keys.pump)
     }
 
     private func syncActivity() async {
@@ -213,6 +242,7 @@ final class GlucoseStore {
     func startPolling() {
         guard mode != .signedOut else { return }
         Task { await checkServer() }
+        pumpLink.flushSoon()
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {

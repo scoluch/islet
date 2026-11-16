@@ -73,6 +73,8 @@ struct SettingsView: View {
                     Text("“Always show” keeps the Live Activity running even when nothing is wrong. iOS ends Live Activities after 8 hours.")
                 }
 
+                PumpSettingsSection()
+
                 if case .live = store.mode {
                     PushServerSection()
                 }

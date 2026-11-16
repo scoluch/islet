@@ -7,12 +7,16 @@
 //   GET    /v1/devices/:id        status
 //   DELETE /v1/devices/:id        sign out: ends the activity and erases everything
 //   POST   /v1/devices/:id/poll   poll Dexcom now (debugging)
+//   POST   /v1/devices/:id/pump   from the pump phone: { utcOffset, messages: [{ ch, op, tx, cargo, at }], events: [{ bits, at }] }
+//   GET    /v1/devices/:id/pump   pump data for the device's Dexcom account (?debug=1 adds decoder diagnostics)
+import { Account } from "./account";
 import { Device, type PatchInput, type RegisterInput, type Result } from "./device";
 
-export { Device };
+export { Account, Device };
 
 export interface Env {
   DEVICES: DurableObjectNamespace<Device>;
+  ACCOUNTS: DurableObjectNamespace<Account>;
   ISLET_API_KEY: string;
   CREDENTIALS_KEY: string;
   APNS_PRIVATE_KEY: string;
@@ -21,7 +25,9 @@ export interface Env {
   APNS_TOPIC: string;
 }
 
-const ROUTE = /^\/v1\/devices\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/poll)?$/i;
+const ROUTE = /^\/v1\/devices\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(poll|pump))?$/i;
+/** A full upload is at most 2000 messages of up to 255 bytes, hex-encoded. */
+const MAX_PUMP_BODY = 1_500_000;
 
 export default {
   async fetch(request, env): Promise<Response> {
@@ -36,8 +42,23 @@ export default {
     if (!match) return json({ error: "Not found" }, 404);
     const device = env.DEVICES.get(env.DEVICES.idFromName(match[1]!.toLowerCase()));
 
-    if (match[2]) {
+    const sub = match[2]?.toLowerCase();
+    if (sub === "poll") {
       return request.method === "POST" ? json(await device.pollNow()) : json({ error: "Method not allowed" }, 405);
+    }
+    if (sub === "pump") {
+      switch (request.method) {
+        case "GET":
+          return respond(await device.pumpView(url.searchParams.get("debug") === "1"));
+        case "POST": {
+          if (Number(request.headers.get("content-length") ?? 0) > MAX_PUMP_BODY) return json({ error: "Upload too large" }, 413);
+          const text = await request.text();
+          if (text.length > MAX_PUMP_BODY) return json({ error: "Upload too large" }, 413);
+          return respond(await device.pumpIngest(parse(text)));
+        }
+        default:
+          return json({ error: "Method not allowed" }, 405);
+      }
     }
 
     switch (request.method) {
@@ -68,6 +89,14 @@ async function body<T>(request: Request): Promise<T> {
     return (await request.json()) as T;
   } catch {
     return {} as T;
+  }
+}
+
+function parse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
   }
 }
 

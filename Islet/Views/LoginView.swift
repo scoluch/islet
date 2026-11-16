@@ -89,6 +89,9 @@ struct LoginView: View {
             }
             .pickerStyle(.segmented)
 
+            RolePicker()
+                .padding(.top, 6)
+
             if let error {
                 Text(error)
                     .font(.footnote.weight(.medium))

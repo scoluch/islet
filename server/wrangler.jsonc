@@ -5,9 +5,16 @@
   "compatibility_date": "2026-06-01",
   "observability": { "enabled": true },
   "durable_objects": {
-    "bindings": [{ "name": "DEVICES", "class_name": "Device" }]
+    "bindings": [
+      { "name": "DEVICES", "class_name": "Device" },
+      // Pump data, one per Dexcom account (named by account ID).
+      { "name": "ACCOUNTS", "class_name": "Account" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Device"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Device"] },
+    { "tag": "v2", "new_sqlite_classes": ["Account"] }
+  ],
   "vars": {
     // The iOS app's bundle identifier (Live Activity pushes go to "<topic>.push-type.liveactivity").
     "APNS_TOPIC": "org.mutable.islet",

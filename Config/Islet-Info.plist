@@ -12,6 +12,8 @@
 	<string>$(ISLET_API_KEY)</string>
 	<key>IsletServerHost</key>
 	<string>$(ISLET_SERVER_HOST)</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>On the phone paired with your insulin pump, Islet listens to the pump's Bluetooth traffic to share insulin on board and boluses with your other devices.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
@@ -19,6 +21,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>
+		<string>bluetooth-central</string>
 	</array>
 </dict>
 </plist>

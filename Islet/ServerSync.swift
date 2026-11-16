@@ -209,6 +209,51 @@ final class ServerSync {
         status = nil
     }
 
+    // MARK: Pump
+
+    enum UploadResult: Equatable {
+        case success
+        case failure(String)
+    }
+
+    /// Sends pump messages from this phone (the pump phone) to the server.
+    func uploadPump(_ body: [String: Any]) async -> UploadResult {
+        guard let url = endpoint?.appending(path: "pump") else { return .failure("No push server configured") }
+        var request = authorized(url, method: "POST")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200..<300).contains(code) { return .success }
+            let message = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+            return .failure(message ?? "Server returned HTTP \(code)")
+        } catch {
+            return .failure(error.localizedDescription)
+        }
+    }
+
+    /// Pump data for this phone's Dexcom account, as shared by its pump phone.
+    func fetchPump() async -> PumpSnapshot? {
+        guard isConfigured, let url = endpoint?.appending(path: "pump") else { return nil }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: authorized(url, method: "GET"))
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return try JSONDecoder().decode(PumpSnapshot.self, from: data)
+        } catch {
+            log.error("pump fetch failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    private func authorized(_ url: URL, method: String) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 30
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
     /// Every update carries the APNs environment: installing a TestFlight build over a development one
     /// (or the reverse) keeps the server record but changes which APNs gateway the tokens belong to.
     private func patch(_ body: [String: Any]) async {
