@@ -103,6 +103,14 @@ struct GlucoseChart: View {
         yDomain.lowerBound + (yDomain.upperBound - yDomain.lowerBound) * 0.035
     }
 
+    /// The bolus under the finger: the nearest one within about 15 points of the touch.
+    private var selectedBolus: PumpSnapshot.Bolus? {
+        guard let selectedDate else { return nil }
+        let tolerance = xDomain.upperBound.timeIntervalSince(xDomain.lowerBound) * 0.045
+        func distance(_ b: PumpSnapshot.Bolus) -> TimeInterval { abs(b.date.timeIntervalSince(selectedDate)) }
+        return visibleBoluses.filter { distance($0) <= tolerance }.min { distance($0) < distance($1) }
+    }
+
     private var selected: GlucoseReading? {
         guard let selectedDate else { return nil }
         return visible.min { abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate)) }
@@ -147,6 +155,8 @@ struct GlucoseChart: View {
                     .symbol(.triangle)
                     .symbolSize(bolus.auto ? 28 : 50 + 18 * min(bolus.units, 10))
                     .foregroundStyle(Palette.accent.opacity(bolus.auto ? 0.45 : 0.95))
+                    .accessibilityLabel(bolus.auto ? "Automatic bolus" : "Bolus")
+                    .accessibilityValue(BolusCallout.summary(bolus, unit: unit))
                     .annotation(position: .top, spacing: 2) {
                         if !bolus.auto {
                             VStack(spacing: 0) {
@@ -203,10 +213,25 @@ struct GlucoseChart: View {
                         .frame(width: frame.width, height: frame.height)
                         .offset(x: frame.minX, y: frame.minY)
                         .allowsHitTesting(false)
+
+                    if let bolus = selectedBolus, let x = proxy.position(forX: bolus.date),
+                       let y = proxy.position(forY: bolusLane) {
+                        // Anchor the callout's bottom edge just above the marker and its labels.
+                        Color.clear
+                            .frame(width: 0, height: 0)
+                            .overlay(alignment: .bottom) {
+                                BolusCallout(bolus: bolus, unit: unit).fixedSize()
+                            }
+                            .position(x: frame.minX + min(max(x, 96), frame.width - 96), y: frame.minY + y - 30)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
                 }
             }
         }
+        .animation(.snappy(duration: 0.2), value: selectedBolus?.id)
         .sensoryFeedback(.selection, trigger: selected?.date)
+        .sensoryFeedback(.impact(weight: .light), trigger: selectedBolus?.id) { _, new in new != nil }
     }
 
     private var latestColor: Color {
@@ -233,6 +258,62 @@ struct GlucoseChart: View {
             value: unit.format(selected.value),
             unit: unit.label,
             time: selected.date.formatted(date: .omitted, time: .shortened))
+    }
+}
+
+/// The details of a touched bolus marker: dose, what it was for and the calculator's inputs.
+struct BolusCallout: View {
+    let bolus: PumpSnapshot.Bolus
+    let unit: GlucoseUnit
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(PumpCard.units(bolus.units))
+                    .font(.system(.headline, design: .rounded).weight(.semibold))
+                    .foregroundStyle(Palette.accent)
+                Text("U")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(bolus.auto ? "Control-IQ" : "Bolus")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 3)
+            }
+            ForEach(Self.details(bolus, unit: unit), id: \.self) { line in
+                Text(line)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(bolus.date.formatted(date: .omitted, time: .shortened))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.cardStroke))
+    }
+
+    /// "45 g carbs", "BG 142 mg/dL", "3.75 U food · 0.45 U correction", or "Automatic correction".
+    static func details(_ bolus: PumpSnapshot.Bolus, unit: GlucoseUnit) -> [String] {
+        if bolus.auto { return ["Automatic correction"] }
+        var lines: [String] = []
+        var inputs: [String] = []
+        if let carbs = bolus.carbs, carbs > 0 { inputs.append("\(carbs) g carbs") }
+        if let bg = bolus.bg, bg > 0 { inputs.append("BG \(unit.format(bg)) \(unit.label)") }
+        if !inputs.isEmpty { lines.append(inputs.joined(separator: " · ")) }
+        var split: [String] = []
+        if let food = bolus.foodUnits, food > 0 { split.append("\(PumpCard.units(food)) U food") }
+        if let correction = bolus.correctionUnits, correction > 0 { split.append("\(PumpCard.units(correction)) U correction") }
+        if !split.isEmpty { lines.append(split.joined(separator: " · ")) }
+        return lines
+    }
+
+    /// One line for VoiceOver.
+    static func summary(_ bolus: PumpSnapshot.Bolus, unit: GlucoseUnit) -> String {
+        (["\(PumpCard.units(bolus.units)) units"] + details(bolus, unit: unit)
+            + [bolus.date.formatted(date: .omitted, time: .shortened)]).joined(separator: ", ")
     }
 }
 
