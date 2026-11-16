@@ -30,6 +30,8 @@ struct GlucoseChart: View {
     var now: Date = .now
     /// Shown as markers along the bottom, sized by dose.
     var boluses: [PumpSnapshot.Bolus] = []
+    /// Drawn as a step area hanging from the top of the plot, with the profile rate dashed.
+    var basal: [PumpSnapshot.Basal] = []
 
     @State private var selectedDate: Date?
 
@@ -61,6 +63,37 @@ struct GlucoseChart: View {
         }
     }
 
+    struct BasalSegment: Identifiable {
+        let id: Int
+        let start: Date
+        let end: Date
+        let rate: Double
+        let profile: Double?
+        let adjusted: Bool
+    }
+
+    /// Each rate runs until the next one, but no more than 30 minutes past its record: a longer
+    /// silence is a gap in what the pump phone heard, not a known rate.
+    private var basalSegments: [BasalSegment] {
+        let points = basal.sorted { $0.at < $1.at }
+        var segments: [BasalSegment] = []
+        for (i, point) in points.enumerated() {
+            let start = max(point.date, xDomain.lowerBound)
+            let next = i + 1 < points.count ? points[i + 1].date : now
+            let end = min(next, point.date.addingTimeInterval(30 * 60), now)
+            guard end > start else { continue }
+            segments.append(.init(id: point.at, start: start, end: end, rate: point.unitsPerHour,
+                                  profile: point.profileUnitsPerHour, adjusted: point.isAdjusted))
+        }
+        return segments
+    }
+
+    /// The basal band takes the top sixth of the plot; its full height is the largest rate shown (`scale`).
+    private func basalY(_ rate: Double, scale: Double) -> Double {
+        let band = (yDomain.upperBound - yDomain.lowerBound) * 0.16
+        return yDomain.upperBound - band * min(rate / scale, 1)
+    }
+
     private var visibleBoluses: [PumpSnapshot.Bolus] {
         boluses.filter { xDomain.contains($0.date) }
     }
@@ -76,6 +109,8 @@ struct GlucoseChart: View {
     }
 
     var body: some View {
+        let segments = basalSegments
+        let basalScale = max(segments.map { max($0.rate, $0.profile ?? 0) }.max() ?? 0, 0.5)
         Chart {
             RectangleMark(
                 xStart: .value("Start", xDomain.lowerBound),
@@ -94,6 +129,19 @@ struct GlucoseChart: View {
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 5]))
                 .foregroundStyle(Palette.low.opacity(0.5))
 
+            ForEach(segments) { segment in
+                RectangleMark(
+                    xStart: .value("Start", segment.start), xEnd: .value("End", segment.end),
+                    yStart: .value("Basal", basalY(segment.rate, scale: basalScale)), yEnd: .value("Basal", yDomain.upperBound))
+                    .foregroundStyle(Palette.accent.opacity(segment.adjusted ? 0.26 : 0.16))
+                if let profile = segment.profile {
+                    RuleMark(xStart: .value("Start", segment.start), xEnd: .value("End", segment.end),
+                             y: .value("Profile", basalY(profile, scale: basalScale)))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                        .foregroundStyle(Palette.accent.opacity(0.55))
+                }
+            }
+
             ForEach(visibleBoluses) { bolus in
                 PointMark(x: .value("Bolus", bolus.date), y: .value("Bolus", bolusLane))
                     .symbol(.triangle)
@@ -101,9 +149,15 @@ struct GlucoseChart: View {
                     .foregroundStyle(Palette.accent.opacity(bolus.auto ? 0.45 : 0.95))
                     .annotation(position: .top, spacing: 2) {
                         if !bolus.auto {
-                            Text(PumpCard.units(bolus.units))
-                                .font(.system(size: 9, weight: .bold, design: .rounded))
-                                .foregroundStyle(Palette.accent)
+                            VStack(spacing: 0) {
+                                if let carbs = bolus.carbs, carbs > 0 {
+                                    Text("\(carbs)g")
+                                        .foregroundStyle(Palette.high)
+                                }
+                                Text(PumpCard.units(bolus.units))
+                                    .foregroundStyle(Palette.accent)
+                            }
+                            .font(.system(size: 9, weight: .bold, design: .rounded))
                         }
                     }
             }

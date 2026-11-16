@@ -77,7 +77,7 @@ struct DashboardView: View {
             }
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 GlucoseChart(readings: store.readings, settings: store.settings, range: range, now: context.date,
-                             boluses: store.pump?.boluses ?? [])
+                             boluses: store.pump?.boluses ?? [], basal: store.pump?.basalHistory ?? [])
                     .frame(height: 260)
             }
         }

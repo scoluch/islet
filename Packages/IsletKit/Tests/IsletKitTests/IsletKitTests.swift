@@ -208,5 +208,9 @@ import Testing
         #expect(s.lastBolus?.auto == true)
         #expect(s.battery?.percent == 60)
         #expect(try JSONDecoder().decode(PumpSnapshot.self, from: Data(#"{"available":false}"#.utf8)).boluses.isEmpty)
+        let withInputs = #"{"available":true,"boluses":[{"id":8,"units":5.25,"at":1,"auto":false,"carbs":45,"bg":182,"foodUnits":4.5,"correctionUnits":0.75}],"basal":{"unitsPerHour":1.6,"profileUnitsPerHour":1,"source":"controlIQ","at":1}}"#
+        let decoded = try JSONDecoder().decode(PumpSnapshot.self, from: Data(withInputs.utf8))
+        #expect(decoded.lastBolus?.carbs == 45)
+        #expect(decoded.basal?.sourceLabel == "Control-IQ")
     }
 }

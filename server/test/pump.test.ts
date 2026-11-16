@@ -28,6 +28,11 @@ const DELIVERY_GUI_COMPLETED = "1801e219981a97da0200270400090127d2000000d2000000
 const DELIVERY_GUI_STARTED = "18019618981a71da020026040109012698030000980300000000"; // bolus 1062, started
 const ACTIVATED_2903 = "37103d772323f2c60900570b000042ec9e3f9a99193e00000000";
 const COMPLETED_2903 = "141041772323fac609000300570b751fb23f9a99193e9a99193e";
+const BASAL_CONTROL_IQ = "1711fddd9d22247d070003000000e803e803e803ffff00000000"; // 1 U/h, set by Control-IQ
+const REQUESTED_AUTO = "4000a162951a87c602000c04020100000000f5c8084000000000"; // bolus 1036, automatic correction
+const REQUESTED_SPLIT = "4200214e951a8ac5020008040000b81e554000000000b81e5540"; // bolus 1032, 3.33 U food
+const CANNULA_FILLED = "3d10c5469b225d6207009a99993e030000000000000000000000"; // 0.3 U prime, completed
+const CARTRIDGE_FILLED = "2100fb59951a35c60200b400000076a339430000000000000000"; // 180 U
 const COMPLETED_STOPPED = "14009e23851b126e00000000b629713dba3e713dba3e5c8f423f"; // bolus 10678, 0.36375 of 0.76 U
 
 describe("pump status decoders", () => {
@@ -133,9 +138,38 @@ describe("pump history", () => {
       kind: "bolus", bolus: { id: 2903, completedAt: 589526849, delivered: 0.15, requested: 0.15, final: true },
     });
     expect(decodeHistoryEntry(entry(COMPLETED_STOPPED))).toMatchObject({ bolus: { id: 10678, delivered: 0.364, requested: 0.76 } });
+    expect(decodeHistoryEntry(entry(REQUESTED_AUTO))).toEqual({
+      kind: "bolus", bolus: { id: 1036, startedAt: 445997729, final: false, requestType: 2, carbs: 0 },
+    });
+    expect(decodeHistoryEntry(entry(REQUESTED_SPLIT))).toEqual({
+      kind: "bolus", bolus: { id: 1032, final: false, foodUnits: 3.33, correctionUnits: 0 },
+    });
     // Types seen in practice that we skip, and ones pumpX2 doesn't know.
-    expect(decodeHistoryEntry({ ...entry(ACTIVATED_2903), type: 279 })).toEqual({ kind: "ignored" });
+    expect(decodeHistoryEntry({ ...entry(ACTIVATED_2903), type: 237 })).toEqual({ kind: "ignored" });
     expect(decodeHistoryEntry({ ...entry(ACTIVATED_2903), type: 430 })).toEqual({ kind: "unknown" });
+  });
+});
+
+const NO_INPUTS = { carbs: null, bg: null, foodUnits: null, correctionUnits: null };
+
+describe("basal history", () => {
+  it("decodes the delivered rate and what set it (BasalDelivery)", () => {
+    expect(decodeHistoryEntry(entry(BASAL_CONTROL_IQ))).toEqual({
+      kind: "basal", basal: { pumpTime: 580771325, unitsPerHour: 1, profileUnitsPerHour: 1, source: "controlIQ" },
+    });
+    // Suspended: the rate is 0 and the unset fields are 0xFFFF.
+    const suspended = `1701${le(1, 4)}${le(2, 4)}0000000000000000ffffffff00000000`;
+    expect(decodeHistoryEntry(entry(suspended))).toMatchObject({ basal: { unitsPerHour: 0, profileUnitsPerHour: 0, source: "suspended" } });
+  });
+});
+
+describe("site and cartridge history", () => {
+  it("decodes completed cannula fills and cartridge fills", () => {
+    expect(decodeHistoryEntry(entry(CANNULA_FILLED))).toEqual({ kind: "siteChange", pumpTime: 580601541, primeUnits: 0.3 });
+    expect(decodeHistoryEntry(entry(CARTRIDGE_FILLED))).toMatchObject({ kind: "cartridgeChange", units: 180 });
+    // A fill the user aborted isn't a new site.
+    const aborted = CANNULA_FILLED.slice(0, 28) + "00000000" + CANNULA_FILLED.slice(36);
+    expect(decodeHistoryEntry(entry(aborted))).toEqual({ kind: "ignored" });
   });
 });
 
@@ -159,7 +193,8 @@ describe("account pump state", () => {
   it("is unavailable until something is uploaded", () => {
     expect(view(undefined, NOW)).toEqual({
       available: false, updatedAt: null, iob: null, boluses: [], currentBolus: null,
-      basal: null, cartridge: null, battery: null, cgmSession: null,
+      basal: null, cartridge: null, battery: null, cgmSession: null, basalHistory: [], siteChange: null,
+      cartridgeChange: null,
     });
     expect(view(emptyState(), NOW).available).toBe(false);
   });
@@ -180,8 +215,10 @@ describe("account pump state", () => {
     expect(view(st, NOW)).toEqual({
       available: true, updatedAt: t,
       iob: { units: 6.292, at: t }, boluses: [], currentBolus: null,
-      basal: { unitsPerHour: 1.25, at: t }, cartridge: { units: 120, at: t }, battery: { percent: 75, at: t },
+      basal: { unitsPerHour: 1.25, profileUnitsPerHour: 1, source: null, at: t }, cartridge: { units: 120, at: t }, battery: { percent: 75, at: t },
       cgmSession: { startedAt: t - 86400, endsAt: t - 86400 + 864000 },
+      basalHistory: [{ at: t, unitsPerHour: 1.25, profileUnitsPerHour: 1, source: null }],
+      siteChange: null, cartridgeChange: null,
     });
   });
 
@@ -190,7 +227,7 @@ describe("account pump state", () => {
     ingest(st, [], upload([msg(45, currentBolus(1, 5, NOW - 30, 2000, 8), NOW - 20)]), NOW);
     expect(st.clock).toEqual({ offset: -5 * 3600, source: "phone", at: NOW });
     // The zone alone can't account for the pump running 4 s slow.
-    expect(view(st, NOW).currentBolus).toEqual({ id: 5, units: 2, at: NOW - 30 - 4, auto: false });
+    expect(view(st, NOW).currentBolus).toEqual({ id: 5, units: 2, at: NOW - 30 - 4, auto: false, ...NO_INPUTS });
   });
 
   it("keeps the newest value when uploads arrive out of order", () => {
@@ -216,7 +253,7 @@ describe("account pump state", () => {
     const seen: string[] = [];
     const start = NOW - 600;
     ingest(st, seen, upload([clock(start), msg(45, currentBolus(1, 42, start, 3000, 8), start + 2)]), NOW);
-    expect(view(st, start + 30).currentBolus).toEqual({ id: 42, units: 3, at: start, auto: false });
+    expect(view(st, start + 30).currentBolus).toEqual({ id: 42, units: 3, at: start, auto: false, ...NO_INPUTS });
     expect(view(st, start + 30).boluses).toEqual([]);
 
     // Completion shows up from history (twice: BolusCompleted and BolusDelivery) and LastBolusStatusV2.
@@ -228,7 +265,7 @@ describe("account pump state", () => {
     ]), NOW);
     const v = view(st, NOW);
     expect(v.currentBolus).toBeNull();
-    expect(v.boluses).toEqual([{ id: 42, units: 2.95, at: start, auto: false }]);
+    expect(v.boluses).toEqual([{ id: 42, units: 2.95, at: start, auto: false, ...NO_INPUTS }]);
   });
 
   it("backfills 24 hours of boluses from history, newest first, marking Control-IQ boluses", () => {
@@ -244,16 +281,70 @@ describe("account pump state", () => {
       ), NOW - 5, 6, "history"),
     ]), NOW);
     expect(view(st, NOW).boluses).toEqual([
-      { id: 3, units: 4.5, at: NOW - 3600, auto: false },
-      { id: 2, units: 0.35, at: NOW - 5 * 3600, auto: true },
+      { id: 3, units: 4.5, at: NOW - 3600, auto: false, ...NO_INPUTS },
+      { id: 2, units: 0.35, at: NOW - 5 * 3600, auto: true, ...NO_INPUTS },
     ]);
     expect(Object.keys(st.boluses)).not.toContain("1");
+  });
+
+  it("attaches the bolus calculator's inputs, and marks Control-IQ's corrections as automatic", () => {
+    const st = emptyState();
+    const requested = (id: number, at: number, type: number, carbs: number, bg: number) =>
+      `4000${le(pump(at), 4)}${le(3, 4)}${le(id, 2)}${le(type, 1)}01${le(carbs, 2)}${le(bg, 2)}${f32(1.2)}${le(10000, 4)}`;
+    const split = (id: number, at: number, food: number, correction: number) =>
+      `4200${le(pump(at), 4)}${le(4, 4)}${le(id, 2)}0000${f32(food)}${f32(correction)}${f32(food + correction)}`;
+    ingest(st, [], upload([
+      clock(NOW - 10),
+      msg(-127, stream(
+        requested(20, NOW - 3600, 1, 45, 182), split(20, NOW - 3600, 4.5, 0.75), delivery(20, NOW - 3590, 1, 5250),
+        requested(21, NOW - 600, 2, 0, 0), delivery(21, NOW - 590, 8, 400),
+      ), NOW - 5, 7, "history"),
+    ]), NOW);
+    expect(view(st, NOW).boluses).toEqual([
+      { id: 21, units: 0.4, at: NOW - 600, auto: true, ...NO_INPUTS },
+      { id: 20, units: 5.25, at: NOW - 3600, auto: false, carbs: 45, bg: 182, foodUnits: 4.5, correctionUnits: 0.75 },
+    ]);
+  });
+
+  it("takes the basal rate from history when it's newer than the status reply", () => {
+    const st = emptyState();
+    const basal = (at: number, source: number, milli: number) =>
+      `1701${le(pump(at), 4)}${le(5, 4)}${le(source, 2)}0000${le(milli, 2)}${le(1000, 2)}${le(milli, 2)}ffff00000000`;
+    ingest(st, [], upload([
+      clock(NOW - 600),
+      msg(41, `${le(1000, 4)}${le(1000, 4)}00`, NOW - 600, 3),
+      msg(-127, stream(basal(NOW - 300, 3, 1600)), NOW - 290, 8, "history"),
+    ]), NOW);
+    expect(view(st, NOW).basal).toEqual({ unitsPerHour: 1.6, profileUnitsPerHour: 1, source: "controlIQ", at: NOW - 300 });
+    // An older record doesn't replace it.
+    ingest(st, [], upload([msg(-127, stream(basal(NOW - 900, 1, 1000)), NOW - 280, 9, "history")]), NOW);
+    expect(view(st, NOW).basal?.unitsPerHour).toBe(1.6);
+    // But it goes into the history, in time order.
+    expect(view(st, NOW).basalHistory.map((b) => [b.at, b.unitsPerHour, b.source])).toEqual([
+      [NOW - 900, 1, "profile"], [NOW - 600, 1, null], [NOW - 300, 1.6, "controlIQ"],
+    ]);
+    // A day later, only the last 24 hours remain.
+    ingest(st, [], upload([msg(-127, stream(basal(NOW + 86400 - 200, 3, 800)), NOW + 86400, 10, "history")]), NOW + 86400);
+    expect(view(st, NOW + 86400).basalHistory.map((b) => b.at)).toEqual([NOW - 300, NOW + 86400 - 200]);
+  });
+
+  it("keeps the latest site and cartridge change", () => {
+    const st = emptyState();
+    const cannula = (at: number) => `3d00${le(pump(at), 4)}${le(6, 4)}${f32(0.3)}${le(3, 4)}${"00".repeat(8)}`;
+    const cartridge = (at: number, u: number) => `2100${le(pump(at), 4)}${le(7, 4)}${le(u, 4)}${f32(u + 5)}${"00".repeat(8)}`;
+    ingest(st, [], upload([
+      clock(NOW - 10),
+      msg(-127, stream(cartridge(NOW - 3 * 86400, 200), cannula(NOW - 2 * 86400), cannula(NOW - 5 * 86400)), NOW - 5, 4, "history"),
+    ]), NOW);
+    const v = view(st, NOW);
+    expect(v.siteChange).toEqual({ at: NOW - 2 * 86400, primeUnits: 0.3 });
+    expect(v.cartridgeChange).toEqual({ at: NOW - 3 * 86400, units: 200 });
   });
 
   it("drops a current bolus the pump never reported finishing", () => {
     const st = emptyState();
     ingest(st, [], upload([clock(NOW), msg(45, currentBolus(2, 9, NOW, 1000, 7), NOW)]), NOW);
-    expect(view(st, NOW + 60).currentBolus).toEqual({ id: 9, units: 1, at: NOW, auto: true });
+    expect(view(st, NOW + 60).currentBolus).toEqual({ id: 9, units: 1, at: NOW, auto: true, ...NO_INPUTS });
     expect(view(st, NOW + 2 * 3600).currentBolus).toBeNull();
   });
 

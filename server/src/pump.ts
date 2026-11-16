@@ -80,6 +80,15 @@ export interface BolusObservation {
   source?: number;
   /** BolusType bitmask. */
   types?: number;
+  /** From BolusRequestedMsg1: the bolus calculator's inputs. */
+  carbs?: number;
+  /** mg/dL entered or taken from the CGM for the calculation; absent when none. */
+  bg?: number;
+  /** BolusRequestedMsg1 bolus type: 0 insulin, 1 carb, 2 automatic correction, 3 remote. */
+  requestType?: number;
+  /** From BolusRequestedMsg3: how the bolus splits into food and correction, in units. */
+  foodUnits?: number;
+  correctionUnits?: number;
 }
 
 // MARK: Status characteristic
@@ -301,19 +310,46 @@ export function parseHistoryStream(c: Uint8Array): HistoryEntry[] | null {
 /** History log types we decode, plus the ones seen in practice that we deliberately skip. */
 export const HISTORY_TYPES: Record<number, string> = {
   20: "BolusCompleted",
+  33: "CartridgeFilled",
   55: "BolusActivated",
+  61: "CannulaFilled",
+  64: "BolusRequestedMsg1",
+  66: "BolusRequestedMsg3",
+  279: "BasalDelivery",
   280: "BolusDelivery",
   // Seen from a t:slim X2 with a G7, not needed here:
   81: "DailyBasal",
   219: "CgmStateChangeGx",
   227: "ControlIQCycle",
   237: "ControlIQAutomatedInsulin",
-  279: "BasalDelivery",
   327: "ControlIQGlucoseModel",
   399: "DexcomG7CGM",
 };
 
-export type HistoryEvent = { kind: "bolus"; bolus: BolusObservation } | { kind: "ignored" } | { kind: "unknown" };
+/** What set the basal rate (BasalDeliveryHistoryLog.CommandedRateSource). */
+export type BasalSource = "suspended" | "profile" | "temp" | "controlIQ" | "tempAndControlIQ";
+const BASAL_SOURCES: BasalSource[] = ["suspended", "profile", "temp", "controlIQ", "tempAndControlIQ"];
+
+export interface BasalObservation {
+  /** Pump time of the record. */
+  pumpTime: number;
+  unitsPerHour: number;
+  profileUnitsPerHour?: number;
+  source?: BasalSource;
+}
+
+export type HistoryEvent =
+  | { kind: "bolus"; bolus: BolusObservation }
+  | { kind: "basal"; basal: BasalObservation }
+  /** A new infusion set was primed (CannulaFilled, completed). */
+  | { kind: "siteChange"; pumpTime: number; primeUnits: number }
+  /** A new cartridge was filled (CartridgeFilled). */
+  | { kind: "cartridgeChange"; pumpTime: number; units: number }
+  | { kind: "ignored" }
+  | { kind: "unknown" };
+
+/** Unset rate fields in BasalDelivery are 0xFFFF. */
+const rate = (milli: number): number | undefined => (milli === 0xffff ? undefined : units(milli));
 
 export function decodeHistoryEntry(e: HistoryEntry): HistoryEvent {
   const r = e.raw;
@@ -328,6 +364,46 @@ export function decodeHistoryEntry(e: HistoryEntry): HistoryEvent {
     case 55:
       // BolusActivatedHistoryLog: bolusId u16, selectedIob u8, 1 unused, iob f32, bolusSize f32.
       return { kind: "bolus", bolus: { id: u16(r, 10), startedAt: e.pumpTime, requested: roundUnits(f32(r, 18)), final: false } };
+    case 33:
+      // CartridgeFilledHistoryLog: insulinDisplay u32 (units the pump shows), insulinActual f32.
+      return { kind: "cartridgeChange", pumpTime: e.pumpTime, units: u32(r, 10) };
+    case 61:
+      // CannulaFilledHistoryLog: primeSize f32 (units), completionStatus u32 (3 completed; 0 aborted by the
+      // user, 1 alarm, 2 malfunction), infusionSetType u8. Only a completed fill means a new site.
+      if (u32(r, 14) !== 3) return { kind: "ignored" };
+      return { kind: "siteChange", pumpTime: e.pumpTime, primeUnits: roundUnits(f32(r, 10)) };
+    case 64: {
+      // BolusRequestedMsg1HistoryLog: bolusId u16, bolusType u8, correctionIncluded u8, carbAmount u16 (g),
+      // bg u16 (mg/dL, 0 when none), iob f32, carbRatio u32. Logged when the bolus is requested.
+      const carbs = u16(r, 14);
+      const bg = u16(r, 16);
+      return {
+        kind: "bolus",
+        bolus: {
+          id: u16(r, 10), startedAt: e.pumpTime, final: false, requestType: u8(r, 12), carbs,
+          ...(bg > 0 ? { bg } : {}),
+        },
+      };
+    }
+    case 66:
+      // BolusRequestedMsg3HistoryLog: bolusId u16, spare u16, foodBolusSize f32, correctionBolusSize f32, total f32.
+      return {
+        kind: "bolus",
+        bolus: { id: u16(r, 10), final: false, foodUnits: roundUnits(f32(r, 14)), correctionUnits: roundUnits(f32(r, 18)) },
+      };
+    case 279: {
+      // BasalDeliveryHistoryLog: commandedRateSource u16, flags u16, commandedRate u16 mU/h, profileBasalRate,
+      // algorithmRate, tempRate (u16 mU/h each; 0xFFFF when unset). Logged as delivery changes and every few minutes.
+      const commanded = rate(u16(r, 14));
+      if (commanded === undefined) return { kind: "ignored" };
+      return {
+        kind: "basal",
+        basal: {
+          pumpTime: e.pumpTime, unitsPerHour: commanded, profileUnitsPerHour: rate(u16(r, 16)),
+          source: BASAL_SOURCES[u16(r, 10)],
+        },
+      };
+    }
     case 280: {
       // BolusDeliveryHistoryLog: bolusId u16, deliveryStatus u8 (0 completed, 1 started/in progress),
       // bolusType u8, bolusSource u8, remoteId u8, requestedNow u16 mU, requestedLater u16 mU,

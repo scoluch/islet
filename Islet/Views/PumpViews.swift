@@ -144,13 +144,19 @@ struct PumpCard: View {
                 HStack(alignment: .top, spacing: 0) {
                     metric("On board", pump.iob.map { Self.units($0.units) } ?? "–", "U")
                     lastBolus(now: now)
-                    metric("Basal", pump.basal.map { Self.units($0.unitsPerHour) } ?? "–", "U/h")
+                    basal
                 }
                 .opacity(stale ? 0.55 : 1)
 
-                if pump.cartridge != nil || pump.battery != nil {
+                if pump.cartridge != nil || pump.battery != nil || pump.siteChange != nil {
                     Divider().overlay(Theme.hairline)
                     HStack(spacing: 16) {
+                        if let site = pump.siteChange {
+                            let age = now.timeIntervalSince(site.date)
+                            Label("Site \(Self.duration(age))", systemImage: "bandage")
+                                .foregroundStyle(age > PumpSnapshot.siteLifetime ? AnyShapeStyle(Palette.high) : AnyShapeStyle(.secondary))
+                                .accessibilityLabel("Infusion set changed \(Self.duration(age)) ago")
+                        }
                         if let cartridge = pump.cartridge {
                             Label("\(Int(cartridge.units.rounded())) U left", systemImage: "cylinder.split.1x2")
                         }
@@ -180,7 +186,7 @@ struct PumpCard: View {
                         .monospacedDigit()
                     Text("U").font(.caption).foregroundStyle(.secondary)
                 }
-                Text(bolus.auto ? "Auto · \(HeroView.age(of: bolus.date, now: now))" : HeroView.age(of: bolus.date, now: now))
+                Text(Self.bolusDetail(bolus, now: now))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -188,6 +194,44 @@ struct PumpCard: View {
         } else {
             metric("Last bolus", "–", "")
         }
+    }
+
+    private var basal: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Basal")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(pump.basal.map { Self.units($0.unitsPerHour) } ?? "–")
+                    .font(.system(.title3, design: .rounded).weight(.semibold))
+                    .monospacedDigit()
+                Text("U/h").font(.caption).foregroundStyle(.secondary)
+            }
+            if let detail = pump.basal.flatMap(Self.basalDetail) {
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What set the rate, and the profile rate when Control-IQ or a temp rate changed it.
+    static func basalDetail(_ basal: PumpSnapshot.Basal) -> String? {
+        guard let label = basal.sourceLabel else { return nil }
+        if let profile = basal.profileUnitsPerHour, basal.source != "profile", basal.source != "suspended",
+           abs(profile - basal.unitsPerHour) >= 0.005 {
+            return "\(label) · profile \(units(profile))"
+        }
+        return label
+    }
+
+    /// "Auto", or the carbs the user entered, then how long ago.
+    static func bolusDetail(_ bolus: PumpSnapshot.Bolus, now: Date) -> String {
+        let age = HeroView.age(of: bolus.date, now: now)
+        if bolus.auto { return "Auto · \(age)" }
+        if let carbs = bolus.carbs, carbs > 0 { return "\(carbs) g · \(age)" }
+        return age
     }
 
     private func metric(_ title: String, _ value: String, _ unit: String) -> some View {
@@ -209,6 +253,15 @@ struct PumpCard: View {
 
     static func units(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    /// "2 d 5 h", "5 h", "40 min".
+    static func duration(_ seconds: TimeInterval) -> String {
+        let minutes = max(Int(seconds / 60), 0)
+        let days = minutes / 1440, hours = minutes % 1440 / 60
+        if days > 0 { return hours > 0 ? "\(days) d \(hours) h" : "\(days) d" }
+        if hours > 0 { return "\(hours) h" }
+        return "\(minutes) min"
     }
 
     private static func batterySymbol(_ percent: Int) -> String {

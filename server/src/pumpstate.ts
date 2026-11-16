@@ -3,7 +3,7 @@
 // settings (profiles, ratios, targets) that pass through an upload are never persisted.
 import {
   clockOffset, decodeHistoryEntry, decodeStatus, eventNames, hexToBytes, HISTORY_STREAM_OPCODE, isAutoBolus,
-  parseHistoryStream, pumpTimeToUnix, BOLUS_TYPE, type BolusObservation, type Channel,
+  parseHistoryStream, pumpTimeToUnix, BOLUS_TYPE, type BasalSource, type BolusObservation, type Channel,
 } from "./pump";
 
 export const MAX_MESSAGES = 2000;
@@ -11,6 +11,9 @@ export const MAX_EVENTS = 2000;
 /** The view shows the last 24 hours of boluses; keep a little more so late history can still merge. */
 const BOLUS_WINDOW = 24 * 3600;
 const BOLUS_RETENTION = 26 * 3600;
+/** Basal history kept for the chart: a day, plus slack for out-of-order uploads. */
+const BASAL_WINDOW = 24 * 3600;
+const BASAL_RETENTION = 26 * 3600;
 /** How many recent message keys to remember for dropping exact duplicates (e.g. a retried upload). */
 const SEEN_LIMIT = 3000;
 /** A bolus the pump last reported as in progress is assumed over after this long without news. */
@@ -47,6 +50,11 @@ export interface BolusRecord {
   final: boolean;
   source?: number;
   types?: number;
+  carbs?: number;
+  bg?: number;
+  requestType?: number;
+  foodUnits?: number;
+  correctionUnits?: number;
   /** When we first heard of it. */
   seenAt: number;
 }
@@ -57,10 +65,16 @@ export interface PumpState {
   updatedAt?: number;
   lastUploadAt?: number;
   iob?: Stamped<number>;
-  basal?: Stamped<number>;
+  /** A bare number is the rate as stored before the source was tracked. */
+  basal?: Stamped<Basal | number>;
   cartridge?: Stamped<number>;
   battery?: Stamped<number>;
   cgm?: Stamped<{ startedAt: number; endsAt: number } | null>;
+  /** Basal rates over the last day, oldest first: one point per BasalDelivery record or status reply. */
+  basalHistory?: (Basal & { at: number })[];
+  /** The latest completed infusion set prime and cartridge fill (UTC). */
+  siteChange?: { at: number; primeUnits: number };
+  cartridgeChange?: { at: number; units: number };
   /** The bolus CurrentBolusStatus last reported, or null when it reported none. */
   current?: Stamped<number | null>;
   boluses: Record<string, BolusRecord>;
@@ -68,6 +82,12 @@ export interface PumpState {
   unknown: Record<string, number>;
   invalid: Record<string, number>;
   events: Record<string, number>;
+}
+
+export interface Basal {
+  unitsPerHour: number;
+  profileUnitsPerHour?: number;
+  source?: BasalSource;
 }
 
 export const emptyState = (): PumpState => ({ boluses: {}, unknown: {}, invalid: {}, events: {} });
@@ -154,6 +174,17 @@ export function ingest(st: PumpState, seen: string[], upload: Upload, now: numbe
       for (const entry of entries) {
         const event = decodeHistoryEntry(entry);
         if (event.kind === "bolus") mergeBolus(st, event.bolus, toUnix, now);
+        else if (event.kind === "siteChange") {
+          const at = toUnix(event.pumpTime);
+          if (!st.siteChange || at > st.siteChange.at) st.siteChange = { at, primeUnits: event.primeUnits };
+        } else if (event.kind === "cartridgeChange") {
+          const at = toUnix(event.pumpTime);
+          if (!st.cartridgeChange || at > st.cartridgeChange.at) st.cartridgeChange = { at, units: event.units };
+        } else if (event.kind === "basal") {
+          const { pumpTime, ...basal } = event.basal;
+          set(st, "basal", basal, toUnix(pumpTime));
+          recordBasal(st, basal, toUnix(pumpTime));
+        }
         else if (event.kind === "unknown") bump(st.unknown, `historyType:${entry.type}`);
       }
       continue;
@@ -165,7 +196,8 @@ export function ingest(st: PumpState, seen: string[], upload: Upload, now: numbe
         set(st, "iob", msg.units, m.at);
         break;
       case "basal":
-        set(st, "basal", msg.unitsPerHour, m.at);
+        set(st, "basal", { unitsPerHour: msg.unitsPerHour, profileUnitsPerHour: msg.profileUnitsPerHour }, m.at);
+        recordBasal(st, { unitsPerHour: msg.unitsPerHour, profileUnitsPerHour: msg.profileUnitsPerHour }, Math.floor(m.at));
         break;
       case "cartridge":
         set(st, "cartridge", msg.units, m.at);
@@ -244,13 +276,33 @@ export function mergeBolus(st: PumpState, o: BolusObservation, toUnix: (t: numbe
   if (o.requested !== undefined) r.requested = o.requested;
   if (o.source !== undefined) r.source = o.source;
   if (o.types !== undefined) r.types = o.types;
+  if (o.carbs !== undefined) r.carbs = o.carbs;
+  if (o.bg !== undefined) r.bg = o.bg;
+  if (o.requestType !== undefined) r.requestType = o.requestType;
+  if (o.foodUnits !== undefined) r.foodUnits = o.foodUnits;
+  if (o.correctionUnits !== undefined) r.correctionUnits = o.correctionUnits;
   // Once final, the delivered amount only changes with another final report.
   if (o.delivered !== undefined && (o.final || !r.final)) r.delivered = o.delivered;
   r.final ||= o.final;
   st.boluses[key] = r;
 }
 
+/** Adds a basal point in time order (uploads can arrive out of order); one point per second. */
+function recordBasal(st: PumpState, basal: Basal, at: number): void {
+  const history = (st.basalHistory ??= []);
+  const point = { ...basal, at };
+  let i = history.length;
+  while (i > 0 && history[i - 1]!.at > at) i--;
+  if (i > 0 && history[i - 1]!.at === at) {
+    // The same moment from history and status: keep what history knows about the source.
+    history[i - 1] = { ...point, ...history[i - 1], unitsPerHour: basal.unitsPerHour };
+    return;
+  }
+  history.splice(i, 0, point);
+}
+
 function pruneBoluses(st: PumpState, now: number): void {
+  if (st.basalHistory) st.basalHistory = st.basalHistory.filter((b) => b.at >= now - BASAL_RETENTION);
   for (const [key, r] of Object.entries(st.boluses)) {
     if ((r.startedAt ?? r.completedAt ?? r.seenAt) < now - BOLUS_RETENTION) delete st.boluses[key];
   }
@@ -266,7 +318,13 @@ export interface BolusView {
   id: number;
   units: number;
   at: number;
+  /** Given by Control-IQ, not the user. */
   auto: boolean;
+  /** Bolus calculator inputs, when the pump logged them (null otherwise). */
+  carbs: number | null;
+  bg: number | null;
+  foodUnits: number | null;
+  correctionUnits: number | null;
 }
 
 export interface PumpView {
@@ -275,32 +333,56 @@ export interface PumpView {
   iob: { units: number; at: number } | null;
   boluses: BolusView[];
   currentBolus: BolusView | null;
-  basal: { unitsPerHour: number; at: number } | null;
+  basal: { unitsPerHour: number; profileUnitsPerHour: number | null; source: BasalSource | null; at: number } | null;
   cartridge: { units: number; at: number } | null;
   battery: { percent: number; at: number } | null;
   cgmSession: { startedAt: number; endsAt: number } | null;
+  /** Basal rates over the last 24 h, oldest first. Each rate holds until the next point. */
+  basalHistory: { at: number; unitsPerHour: number; profileUnitsPerHour: number | null; source: BasalSource | null }[];
+  siteChange: { at: number; primeUnits: number } | null;
+  cartridgeChange: { at: number; units: number } | null;
   diagnostics?: Record<string, unknown>;
+}
+
+/** The points within the window, plus the one before it: the rate in effect when the window starts. */
+function basalWindow<T extends { at: number }>(history: T[], start: number): T[] {
+  const first = history.findIndex((b) => b.at >= start);
+  if (first === -1) return history.slice(-1);
+  return history.slice(Math.max(first - 1, 0));
+}
+
+function bolusView(r: BolusRecord, units: number, at: number): BolusView {
+  return {
+    id: r.id, units, at,
+    // Control-IQ's own boluses: by delivery source, or by how the request was logged.
+    auto: isAutoBolus(r.source) || r.requestType === 2,
+    carbs: r.carbs || null,
+    bg: r.bg ?? null,
+    foodUnits: r.foodUnits ?? null,
+    correctionUnits: r.correctionUnits ?? null,
+  };
 }
 
 export function view(st: PumpState | undefined, now: number, debug = false): PumpView {
   if (!st || st.updatedAt === undefined) {
     return {
       available: false, updatedAt: null, iob: null, boluses: [], currentBolus: null,
-      basal: null, cartridge: null, battery: null, cgmSession: null,
+      basal: null, cartridge: null, battery: null, cgmSession: null, basalHistory: [], siteChange: null,
+      cartridgeChange: null,
     };
   }
   const at = (r: BolusRecord) => r.startedAt ?? r.completedAt ?? r.seenAt;
   const boluses = Object.values(st.boluses)
     .filter((r) => (r.delivered ?? 0) > 0 && at(r) >= now - BOLUS_WINDOW)
     .sort((a, b) => at(b) - at(a) || b.id - a.id)
-    .map((r) => ({ id: r.id, units: r.delivered!, at: at(r), auto: isAutoBolus(r.source) }));
+    .map((r) => bolusView(r, r.delivered!, at(r)));
 
   let currentBolus: BolusView | null = null;
   const current = st.current?.value != null ? st.boluses[String(st.current.value)] : undefined;
   if (current && !current.final && st.current) {
     const ttl = (current.types ?? 0) & BOLUS_TYPE.later ? EXTENDED_BOLUS_TTL : CURRENT_BOLUS_TTL;
     if (now - st.current.at < ttl) {
-      currentBolus = { id: current.id, units: current.requested ?? 0, at: at(current), auto: isAutoBolus(current.source) };
+      currentBolus = bolusView(current, current.requested ?? 0, at(current));
     }
   }
 
@@ -312,10 +394,17 @@ export function view(st: PumpState | undefined, now: number, debug = false): Pum
     iob: stamped(st.iob, (units) => ({ units })),
     boluses,
     currentBolus,
-    basal: stamped(st.basal, (unitsPerHour) => ({ unitsPerHour })),
+    basal: stamped(st.basal, (b) => {
+      const basal = typeof b === "number" ? { unitsPerHour: b } : b;
+      return { unitsPerHour: basal.unitsPerHour, profileUnitsPerHour: basal.profileUnitsPerHour ?? null, source: basal.source ?? null };
+    }),
     cartridge: stamped(st.cartridge, (units) => ({ units })),
     battery: stamped(st.battery, (percent) => ({ percent })),
     cgmSession: st.cgm?.value ?? null,
+    basalHistory: basalWindow(st.basalHistory ?? [], now - BASAL_WINDOW)
+      .map((b) => ({ at: b.at, unitsPerHour: b.unitsPerHour, profileUnitsPerHour: b.profileUnitsPerHour ?? null, source: b.source ?? null })),
+    siteChange: st.siteChange ?? null,
+    cartridgeChange: st.cartridgeChange ?? null,
     ...(debug ? {
       diagnostics: {
         clock: st.clock ?? null, lastUploadAt: st.lastUploadAt ?? null,
