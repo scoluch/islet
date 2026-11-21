@@ -104,7 +104,10 @@ final class GlucoseStore {
 
     var latest: GlucoseReading? { readings.last }
 
-    var alerts: [AlertKind] { AlertEngine.evaluate(readings, settings: settings.alerts, previous: activity.lastAlerts) }
+    var alerts: [AlertKind] {
+        (AlertEngine.evaluate(readings, settings: settings.alerts, previous: activity.lastAlerts)
+            + AlertEngine.pumpAlerts(pump, settings: settings.alerts)).sorted()
+    }
 
     // MARK: Account
 
@@ -193,13 +196,13 @@ final class GlucoseStore {
     }
 
     private func syncActivity() async {
-        await activity.sync(readings: readings, settings: settings, serverManaged: isServerManaged)
+        await activity.sync(readings: readings, settings: settings, pump: pump, serverManaged: isServerManaged)
     }
 
     // MARK: Live Activity actions
 
     func showActivity() async {
-        await activity.show(readings: readings, settings: settings, serverManaged: isServerManaged)
+        await activity.show(readings: readings, settings: settings, pump: pump, serverManaged: isServerManaged)
         if isServerManaged { await server.setPinned(true) }
     }
 

@@ -1,18 +1,24 @@
 // Mirror of IsletKit's AlertEngine / ActivityPolicy / GlucoseActivityState (Packages/IsletKit/Sources/IsletKit/Alerts.swift).
 // Keep the two in sync: the app evaluates the same rules locally for its own UI.
+import type { PumpAlertInput } from "./pumpstate";
 
 export type Trend =
   | "None" | "DoubleUp" | "SingleUp" | "FortyFiveUp" | "Flat"
   | "FortyFiveDown" | "SingleDown" | "DoubleDown" | "NotComputable" | "RateOutOfRange";
 
 /** Declaration order is priority order, as in Swift. */
-export const ALERT_KINDS = ["urgentLow", "low", "fallingFast", "high", "risingFast"] as const;
+export const ALERT_KINDS = ["urgentLow", "pumpAlarm", "low", "fallingFast", "noInsulin", "high", "risingFast"] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
+
+/** Alerts that come from the insulin pump rather than glucose. */
+export const PUMP_ALERTS: readonly AlertKind[] = ["pumpAlarm", "noInsulin"];
 
 export const ALERT_TITLES: Record<AlertKind, string> = {
   urgentLow: "Urgent Low",
+  pumpAlarm: "Pump Alarm",
   low: "Low",
   fallingFast: "Falling Fast",
+  noInsulin: "No Insulin",
   high: "High",
   risingFast: "Rising Fast",
 };
@@ -42,6 +48,11 @@ export interface AlertSettings {
   fallRate: number;
   clearAfterMinutes: number;
   alwaysOn: boolean;
+  /** Alarms and malfunctions the pump raises (occlusion, empty cartridge, ...). */
+  pumpAlarmEnabled: boolean;
+  /** No insulin delivered (suspended, or basal at zero with no bolus) for `noInsulinMinutes`. */
+  noInsulinEnabled: boolean;
+  noInsulinMinutes: number;
 }
 
 export type GlucoseUnit = "mgdL" | "mmolL";
@@ -70,6 +81,9 @@ export const DEFAULT_SETTINGS: Settings = {
     fallRate: 2,
     clearAfterMinutes: 20,
     alwaysOn: false,
+    pumpAlarmEnabled: true,
+    noInsulinEnabled: true,
+    noInsulinMinutes: 60,
   },
 };
 
@@ -157,6 +171,57 @@ export function evaluate(readings: Reading[], s: AlertSettings, now: number, pre
   return result.sort((a, b) => ALERT_KINDS.indexOf(a) - ALERT_KINDS.indexOf(b));
 }
 
+/** Pump alerts need news from the pump phone: after this long without any, the pump's state is unknown. */
+export const PUMP_SILENT_AFTER = 3600;
+
+/** Active pump alerts, highest priority first. Nothing while the pump phone has been silent for an hour. */
+export function pumpAlerts(pump: PumpAlertInput | null, s: AlertSettings, now: number): AlertKind[] {
+  if (!pump?.updatedAt || now - pump.updatedAt > PUMP_SILENT_AFTER) return [];
+  const result: AlertKind[] = [];
+  if (s.pumpAlarmEnabled && pump.alarms.length > 0) result.push("pumpAlarm");
+  if (s.noInsulinEnabled && pump.noDelivery && now - pump.noDelivery.since >= s.noInsulinMinutes * 60) result.push("noInsulin");
+  return result;
+}
+
+/** Highest priority first, without duplicates. */
+export function sortAlerts(alerts: AlertKind[]): AlertKind[] {
+  return [...new Set(alerts)].sort((a, b) => ALERT_KINDS.indexOf(a) - ALERT_KINDS.indexOf(b));
+}
+
+/** The pump line on the Live Activity for the active pump alerts: what's wrong and since when. */
+export function pumpNote(alerts: AlertKind[], pump: PumpAlertInput | null): { note: string; since: number } | null {
+  const alarm = pump?.alarms.at(-1);
+  if (alerts.includes("pumpAlarm") && alarm) return { note: alarm.title, since: alarm.since };
+  if (alerts.includes("noInsulin") && pump?.noDelivery) {
+    return { note: pump.noDelivery.suspended ? "Suspended" : "No insulin", since: pump.noDelivery.since };
+  }
+  return null;
+}
+
+/** "1 h 5 min", "40 min". */
+export function formatDuration(seconds: number): string {
+  const minutes = Math.max(Math.floor(seconds / 60), 0);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) return `${m} min`;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+/** Notification text for a pump alert. */
+export function describePump(kind: AlertKind, pump: PumpAlertInput | null, now: number): { title: string; body: string } | null {
+  if (kind === "pumpAlarm") {
+    const alarm = pump?.alarms.at(-1);
+    if (alarm) return { title: `Pump: ${alarm.title}`, body: alarm.detail };
+  }
+  if (kind === "noInsulin" && pump?.noDelivery) {
+    const d = formatDuration(now - pump.noDelivery.since);
+    return pump.noDelivery.suspended
+      ? { title: "Pump Suspended", body: `No insulin for ${d}. Resume delivery when it's safe.` }
+      : { title: "No Insulin", body: `The pump hasn't delivered insulin for ${d}.` };
+  }
+  return null;
+}
+
 /** When each alert kind was last active (Unix seconds). */
 export type AlertHistory = Partial<Record<AlertKind, number>>;
 
@@ -212,11 +277,16 @@ export interface ActivityState {
   targetHigh: number;
   urgentLow: number;
   history: { m: number; v: number }[];
+  /** With a pump alert: what's wrong ("Occlusion", "Suspended") and since when (Unix seconds). */
+  pumpNote?: string;
+  pumpSince?: number;
 }
 
 export const HISTORY_MINUTES = 120;
 
-export function activityState(readings: Reading[], settings: Settings, alerts: AlertKind[]): ActivityState | null {
+export function activityState(
+  readings: Reading[], settings: Settings, alerts: AlertKind[], pump: PumpAlertInput | null = null,
+): ActivityState | null {
   const latest = readings.at(-1);
   if (!latest) return null;
   const d = delta(readings);
@@ -233,7 +303,12 @@ export function activityState(readings: Reading[], settings: Settings, alerts: A
     history: readings
       .map((r) => ({ m: Math.trunc((latest.t - r.t) / 60), v: r.v }))
       .filter((p) => p.m <= HISTORY_MINUTES),
+    ...pumpFields(pumpNote(alerts, pump)),
   };
+}
+
+function pumpFields(note: { note: string; since: number } | null): Pick<ActivityState, "pumpNote" | "pumpSince"> {
+  return note ? { pumpNote: note.note, pumpSince: note.since } : {};
 }
 
 export function formatValue(mgdL: number, unit: GlucoseUnit): string {

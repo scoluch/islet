@@ -63,10 +63,16 @@ final class LiveActivityController {
 
     /// - Parameter serverManaged: the push server starts and ends activities; locally we only
     ///   refresh a running one (and start one when the user asks explicitly).
-    func sync(readings: [GlucoseReading], settings: IsletSettings, serverManaged: Bool = false, now: Date = .now) async {
+    /// - Parameter pump: the account's pump data; its alerts count as well as glucose's, as on the server.
+    func sync(readings: [GlucoseReading], settings: IsletSettings, pump: PumpSnapshot? = nil,
+              serverManaged: Bool = false, now: Date = .now) async {
         let clearAfter = TimeInterval(settings.alerts.clearAfterMinutes * 60)
         let stale = AlertEngine.isStale(readings, now: now)
-        let alerts = AlertEngine.evaluate(readings, settings: settings.alerts, now: now, previous: lastAlerts)
+        // Pump alerts don't depend on the CGM, so they're evaluated even while glucose is stale.
+        let pumpAlerts = AlertEngine.pumpAlerts(pump, settings: settings.alerts, now: now)
+        let alerts = (AlertEngine.evaluate(readings, settings: settings.alerts, now: now, previous: lastAlerts) + pumpAlerts).sorted()
+        // While stale, show the last known glucose alerts rather than none.
+        let shown = stale ? (lastAlerts.filter { !$0.isPump } + pumpAlerts).sorted() : alerts
         let running = current
         if running == nil, isRunning, pinned {
             // Dismissed from the Lock Screen, or ended by the system after its 8-hour limit.
@@ -77,20 +83,20 @@ final class LiveActivityController {
         if stale {
             // Signal loss isn't recovery: keep the alert clock running so the activity stays up and still
             // lingers for the full clear-after period once readings resume.
-            if running != nil, !lastAlerts.isEmpty { lastAlertDate = now }
+            if (running != nil && !lastAlerts.isEmpty) || !pumpAlerts.isEmpty { lastAlertDate = now }
+            fresh = AlertEngine.announce(pumpAlerts, history: &alertHistory, now: now, clearAfter: clearAfter)
         } else {
             if alerts.isEmpty { suppressed = [] } else { lastAlertDate = now }
             fresh = AlertEngine.announce(alerts, history: &alertHistory, now: now, clearAfter: clearAfter)
         }
 
-        // While stale, show the last known alerts rather than none.
-        guard let state = GlucoseActivityState(readings: readings, settings: settings, alerts: stale ? lastAlerts : alerts) else {
+        guard let state = GlucoseActivityState(readings: readings, settings: settings, alerts: shown, pump: pump) else {
             isRunning = running != nil
             return
         }
 
         let decision = ActivityPolicy.decide(
-            alerts: alerts,
+            alerts: stale ? pumpAlerts : alerts,
             isRunning: running != nil,
             keepAlive: pinned || settings.alerts.alwaysOn,
             lastAlertDate: lastAlertDate,
@@ -112,7 +118,7 @@ final class LiveActivityController {
             if let running {
                 // With the server managing the activity, it sounds the alerts; don't double up.
                 await Self.update(id: running.id, content: content(state),
-                                  alert: serverManaged ? nil : alertConfiguration(state, announcing: fresh))
+                                  alert: serverManaged ? nil : alertConfiguration(state, announcing: fresh, pump: pump))
             }
         case .end:
             if let running {
@@ -122,15 +128,15 @@ final class LiveActivityController {
             break
         }
 
-        if !stale { lastAlerts = alerts }
+        lastAlerts = shown
         isRunning = current != nil
     }
 
     /// Show the Live Activity now, regardless of alerts.
-    func show(readings: [GlucoseReading], settings: IsletSettings, serverManaged: Bool) async {
+    func show(readings: [GlucoseReading], settings: IsletSettings, pump: PumpSnapshot?, serverManaged: Bool) async {
         pinned = true
         suppressed = []
-        await sync(readings: readings, settings: settings, serverManaged: serverManaged)
+        await sync(readings: readings, settings: settings, pump: pump, serverManaged: serverManaged)
     }
 
     /// End the Live Activity. Alerts that are active right now won't bring it back until they clear or escalate.
@@ -155,11 +161,20 @@ final class LiveActivityController {
         }
     }
 
-    private func alertConfiguration(_ state: GlucoseActivityState, announcing fresh: [AlertKind]) -> AlertConfiguration? {
+    private func alertConfiguration(_ state: GlucoseActivityState, announcing fresh: [AlertKind],
+                                    pump: PumpSnapshot?) -> AlertConfiguration? {
         guard let top = fresh.first else { return nil }
+        var title = top.title
+        var body = "\(state.formattedValue) \(state.unit.label) \(state.trend.arrow)"
+        if top == .pumpAlarm, let alarm = pump?.alarms.last {
+            title = "Pump: \(alarm.title)"
+            body = "\(alarm.detail) \(body)"
+        } else if top == .noInsulin, let stopped = pump?.noDelivery, stopped.suspended {
+            title = "Pump Suspended"
+        }
         return AlertConfiguration(
-            title: LocalizedStringResource(stringLiteral: top.title),
-            body: LocalizedStringResource(stringLiteral: "\(state.formattedValue) \(state.unit.label) \(state.trend.arrow)"),
+            title: LocalizedStringResource(stringLiteral: title),
+            body: LocalizedStringResource(stringLiteral: body),
             sound: .default)
     }
 

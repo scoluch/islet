@@ -1,12 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Account } from "./account";
 import {
-  activityState, ALERT_TITLES, announce, decide, describe, evaluate, isStale, normalizeSettings, STALE_AFTER,
+  activityState, ALERT_TITLES, announce, decide, describe, describePump, evaluate, isStale, normalizeSettings, PUMP_ALERTS,
+  pumpAlerts, sortAlerts, STALE_AFTER,
   type ActivityState, type AlertHistory, type AlertKind, type Reading, type Settings,
 } from "./alerts";
 import { payload, sendLiveActivity, type ApnsConfig, type ApnsEnvironment, type LiveActivityEvent } from "./apns";
 import { DexcomClient, DexcomError, isRegion, type Credentials, type Session } from "./dexcom";
-import type { PumpView } from "./pumpstate";
+import type { PumpAlertInput, PumpView } from "./pumpstate";
 import { open, seal } from "./secrets";
 import type { Env } from "./index";
 
@@ -33,6 +34,8 @@ interface DeviceState {
   suppressed: AlertKind[];
   lastReading?: Reading;
   lastPushedReadingAt?: number;
+  /** The pump line last pushed, so a change in it is pushed even without a new reading. */
+  lastPumpNote?: string;
   lastPollAt?: number;
   failures: number;
   lastError?: string;
@@ -175,6 +178,26 @@ export class Device extends DurableObject<Env> {
     return { ok: true, value: await account.value.view(debug) };
   }
 
+  /** From the Account: the pump's alarms changed, so re-evaluate now rather than at the next poll. */
+  async pumpChanged(): Promise<void> {
+    const st = await this.load();
+    if (!st || st.fatalError) return;
+    const soon = Date.now() + 2_000;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > soon) await this.ctx.storage.setAlarm(soon);
+  }
+
+  /** What the pump alert rules need, and a subscription to `pumpChanged`. Null without pump data. */
+  private async pumpAlertInput(): Promise<PumpAlertInput | null> {
+    const account = await this.account();
+    if (!account.ok) return null;
+    try {
+      return await account.value.alerting(this.ctx.id.toString());
+    } catch {
+      return null;
+    }
+  }
+
   private async account(): Promise<Result<DurableObjectStub<Account>>> {
     const st = await this.load();
     if (!st) return { ok: false, status: 404, error: "Device not registered" };
@@ -216,26 +239,36 @@ export class Device extends DurableObject<Env> {
     if (st.activity && t - st.activity.startedAt > ACTIVITY_LIFETIME) st.activity = undefined;
 
     const stale = isStale(readings, t);
-    const alerts = evaluate(readings, st.settings.alerts, t, st.lastAlerts);
+    const pump = await this.pumpAlertInput();
+    const pumpActive = pumpAlerts(pump, st.settings.alerts, t);
+    // Pump alerts don't depend on the CGM, so they're evaluated even while glucose is stale.
+    const alerts = sortAlerts([...evaluate(readings, st.settings.alerts, t, st.lastAlerts), ...pumpActive]);
+    // While stale, show the last known glucose alerts rather than none.
+    const shown = stale ? sortAlerts([...st.lastAlerts.filter((a) => !PUMP_ALERTS.includes(a)), ...pumpActive]) : alerts;
+    const clearAfter = st.settings.alerts.clearAfterMinutes * 60;
     let fresh: AlertKind[] = [];
     if (stale) {
       // Signal loss isn't recovery: keep the alert clock running so a running activity stays up and
-      // still lingers for the full clear-after period once readings resume. Alerts, suppressions and
-      // history are left as they were.
-      if (st.activity && st.lastAlerts.length > 0) st.lastAlertAt = t;
+      // still lingers for the full clear-after period once readings resume. Glucose alerts,
+      // suppressions and history are left as they were; pump alerts carry on.
+      if ((st.activity && st.lastAlerts.length > 0) || pumpActive.length > 0) st.lastAlertAt = t;
+      if (pumpActive.length > 0) {
+        const result = announce(pumpActive, st.alertHistory ?? {}, t, clearAfter);
+        fresh = result.announce;
+        st.alertHistory = result.history;
+      }
     } else {
       if (alerts.length > 0) st.lastAlertAt = t;
       else st.suppressed = [];
-      const result = announce(alerts, st.alertHistory ?? {}, t, st.settings.alerts.clearAfterMinutes * 60);
+      const result = announce(alerts, st.alertHistory ?? {}, t, clearAfter);
       fresh = result.announce;
       st.alertHistory = result.history;
     }
 
-    // While stale, show the last known alerts rather than none.
-    const state = activityState(readings, st.settings, stale ? st.lastAlerts : alerts);
-    if (state) await this.applyPolicy(st, state, alerts, fresh, stale, t);
+    const state = activityState(readings, st.settings, shown, pump);
+    if (state) await this.applyPolicy(st, state, stale ? pumpActive : alerts, fresh, stale, t, pump);
 
-    if (!stale) st.lastAlerts = alerts;
+    st.lastAlerts = shown;
     await this.save();
     await this.scheduleNext();
   }
@@ -243,6 +276,7 @@ export class Device extends DurableObject<Env> {
   /** `fresh` are the alerts to announce with sound; `stale` means no reading for 15 minutes. */
   private async applyPolicy(
     st: DeviceState, state: ActivityState, alerts: AlertKind[], fresh: AlertKind[], stale: boolean, t: number,
+    pump: PumpAlertInput | null,
   ): Promise<void> {
     const keepAlive = st.pinned || st.settings.alerts.alwaysOn;
     const decision = decide({
@@ -255,9 +289,10 @@ export class Device extends DurableObject<Env> {
       stale,
     });
     const top = fresh[0] ?? alerts[0];
+    const pumpText = top ? describePump(top, pump, t) : null;
     const alert = {
-      title: top ? ALERT_TITLES[top] : "Glucose",
-      body: describe(state),
+      title: pumpText?.title ?? (top ? ALERT_TITLES[top] : "Glucose"),
+      body: pumpText ? `${pumpText.body} ${describe(state)}` : describe(state),
       sound: fresh.length > 0,
     };
 
@@ -277,7 +312,9 @@ export class Device extends DurableObject<Env> {
       case "update": {
         const token = st.activity?.token;
         // Only push when there's something new: a fresh reading or a change in alerts.
-        if (!token || (st.lastPushedReadingAt === state.timestamp && fresh.length === 0 && sameAlerts(st.lastAlerts, state.alerts))) return;
+        if (!token || (st.lastPushedReadingAt === state.timestamp && fresh.length === 0 && sameAlerts(st.lastAlerts, state.alerts) &&
+          st.lastPumpNote === state.pumpNote)) return;
+        st.lastPumpNote = state.pumpNote;
         const result = await this.push(st, token, { event: "update", state, alert: fresh.length > 0 ? alert : undefined });
         if (result.tokenInvalid) st.activity = undefined;
         break;

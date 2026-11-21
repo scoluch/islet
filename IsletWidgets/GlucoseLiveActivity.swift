@@ -124,6 +124,7 @@ struct LiveActivityView: View {
                 .foregroundStyle(color)
                 .opacity(isStale ? 0.6 : 1)
                 footer
+                pumpLine
             }
             .fixedSize(horizontal: true, vertical: false)
 
@@ -193,6 +194,25 @@ struct LiveActivityView: View {
         }
     }
 
+    /// "Occlusion since 10:42" while a pump alert is active.
+    @ViewBuilder
+    private var pumpLine: some View {
+        if let note = state.pumpNote {
+            HStack(spacing: 4) {
+                Image(systemName: "syringe.fill")
+                Text(note)
+                if let since = state.pumpSinceDate {
+                    Text("since")
+                    Text(since, style: .time)
+                }
+            }
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(Palette.color(for: state.alerts.contains(.pumpAlarm) ? .pumpAlarm : .noInsulin))
+            .lineLimit(1)
+            .padding(.top, 2)
+        }
+    }
+
     private var footer: some View {
         HStack(spacing: 5) {
             Text(state.unit.label)
@@ -217,6 +237,13 @@ private extension GlucoseActivityState {
         let readings = DemoData.readings(endingAt: Date(timeIntervalSince1970: 1_700_000_000 + offsetHours * 3600), hours: 3)
         return GlucoseActivityState(readings: readings, settings: settings, alerts: alerts)!
     }
+
+    static var pumpPreview: GlucoseActivityState {
+        var state = preview(alerts: [.pumpAlarm, .high])
+        state.pumpNote = "Occlusion"
+        state.pumpSince = state.timestamp - 600
+        return state
+    }
 }
 
 #Preview("Lock Screen", as: .content, using: GlucoseActivityAttributes()) {
@@ -224,6 +251,7 @@ private extension GlucoseActivityState {
 } contentStates: {
     GlucoseActivityState.preview(alerts: [.high, .risingFast])
     GlucoseActivityState.preview(alerts: [.low], offsetHours: 3)
+    GlucoseActivityState.pumpPreview
 }
 
 #Preview("Island expanded", as: .dynamicIsland(.expanded), using: GlucoseActivityAttributes()) {

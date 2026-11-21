@@ -72,7 +72,40 @@ public struct PumpSnapshot: Codable, Equatable, Sendable {
 
     public struct Battery: Codable, Equatable, Sendable {
         public var percent: Int
+        /// Nil when the pump doesn't say (older firmware).
+        public var charging: Bool?
         public var at: Int
+    }
+
+    /// An alarm or malfunction the pump is showing.
+    public struct Alarm: Codable, Equatable, Sendable, Identifiable {
+        /// "alarm:2", "malfunction:5".
+        public var id: String
+        public var title: String
+        public var detail: String
+        public var since: Int
+
+        public init(id: String, title: String, detail: String, since: Int) {
+            self.id = id
+            self.title = title
+            self.detail = detail
+            self.since = since
+        }
+
+        public var date: Date { Date(timeIntervalSince1970: TimeInterval(since)) }
+    }
+
+    /// The pump is delivering no insulin: basal at zero (or suspended) and no bolus since `since`.
+    public struct NoDelivery: Codable, Equatable, Sendable {
+        public var since: Int
+        public var suspended: Bool
+
+        public init(since: Int, suspended: Bool) {
+            self.since = since
+            self.suspended = suspended
+        }
+
+        public var date: Date { Date(timeIntervalSince1970: TimeInterval(since)) }
     }
 
     public struct CGMSession: Codable, Equatable, Sendable {
@@ -107,6 +140,9 @@ public struct PumpSnapshot: Codable, Equatable, Sendable {
     public var basal: Basal?
     public var cartridge: Cartridge?
     public var battery: Battery?
+    /// Alarms and malfunctions the pump is showing now, oldest first.
+    public var alarms: [Alarm]
+    public var noDelivery: NoDelivery?
     public var cgmSession: CGMSession?
     /// Basal rates over the last day, oldest first; each holds until the next.
     public var basalHistory: [Basal]
@@ -115,7 +151,8 @@ public struct PumpSnapshot: Codable, Equatable, Sendable {
 
     public init(available: Bool, updatedAt: Int? = nil, iob: IOB? = nil, boluses: [Bolus] = [],
                 currentBolus: Bolus? = nil, basal: Basal? = nil, cartridge: Cartridge? = nil,
-                battery: Battery? = nil, cgmSession: CGMSession? = nil, basalHistory: [Basal] = [],
+                battery: Battery? = nil, alarms: [Alarm] = [], noDelivery: NoDelivery? = nil,
+                cgmSession: CGMSession? = nil, basalHistory: [Basal] = [],
                 siteChange: SiteChange? = nil,
                 cartridgeChange: CartridgeChange? = nil) {
         self.available = available
@@ -126,6 +163,8 @@ public struct PumpSnapshot: Codable, Equatable, Sendable {
         self.basal = basal
         self.cartridge = cartridge
         self.battery = battery
+        self.alarms = alarms
+        self.noDelivery = noDelivery
         self.cgmSession = cgmSession
         self.basalHistory = basalHistory
         self.siteChange = siteChange
@@ -142,6 +181,8 @@ public struct PumpSnapshot: Codable, Equatable, Sendable {
         basal = try c.decodeIfPresent(Basal.self, forKey: .basal)
         cartridge = try c.decodeIfPresent(Cartridge.self, forKey: .cartridge)
         battery = try c.decodeIfPresent(Battery.self, forKey: .battery)
+        alarms = try c.decodeIfPresent([Alarm].self, forKey: .alarms) ?? []
+        noDelivery = try c.decodeIfPresent(NoDelivery.self, forKey: .noDelivery)
         cgmSession = try c.decodeIfPresent(CGMSession.self, forKey: .cgmSession)
         basalHistory = try c.decodeIfPresent([Basal].self, forKey: .basalHistory) ?? []
         siteChange = try c.decodeIfPresent(SiteChange.self, forKey: .siteChange)
@@ -185,7 +226,7 @@ extension DemoData {
             boluses: boluses,
             basal: basalHistory.last,
             cartridge: .init(units: 142, at: t - 600),
-            battery: .init(percent: 68, at: t - 600),
+            battery: .init(percent: 68, charging: false, at: t - 600),
             basalHistory: basalHistory,
             siteChange: .init(at: t - 2 * 86400 - 5 * 3600, primeUnits: 0.3),
             cartridgeChange: .init(at: t - 2 * 86400 - 5 * 3600 - 300, units: 200))

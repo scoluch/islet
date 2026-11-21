@@ -2,7 +2,7 @@
 // Object (account.ts) owns storage. Only derived values are kept, never raw cargo, so therapy
 // settings (profiles, ratios, targets) that pass through an upload are never persisted.
 import {
-  clockOffset, decodeHistoryEntry, decodeStatus, eventNames, hexToBytes, HISTORY_STREAM_OPCODE, isAutoBolus,
+  alarmInfo, clockOffset, decodeHistoryEntry, MALFUNCTION, decodeStatus, eventNames, hexToBytes, HISTORY_STREAM_OPCODE, isAutoBolus,
   parseHistoryStream, pumpTimeToUnix, BOLUS_TYPE, type BasalSource, type BolusObservation, type Channel,
 } from "./pump";
 
@@ -68,7 +68,11 @@ export interface PumpState {
   /** A bare number is the rate as stored before the source was tracked. */
   basal?: Stamped<Basal | number>;
   cartridge?: Stamped<number>;
-  battery?: Stamped<number>;
+  /** A bare number is the percentage as stored before charging was tracked. */
+  battery?: Stamped<number | { percent: number; charging?: boolean }>;
+  /** The pump's active alarms and malfunctions, by bit, with when we first saw each (UTC). */
+  alarms?: Flags;
+  malfunctions?: Flags;
   cgm?: Stamped<{ startedAt: number; endsAt: number } | null>;
   /** Basal rates over the last day, oldest first: one point per BasalDelivery record or status reply. */
   basalHistory?: (Basal & { at: number })[];
@@ -82,6 +86,12 @@ export interface PumpState {
   unknown: Record<string, number>;
   invalid: Record<string, number>;
   events: Record<string, number>;
+}
+
+export interface Flags {
+  /** Unix time of the status message these came from. */
+  at: number;
+  since: Record<string, number>;
 }
 
 export interface Basal {
@@ -203,7 +213,13 @@ export function ingest(st: PumpState, seen: string[], upload: Upload, now: numbe
         set(st, "cartridge", msg.units, m.at);
         break;
       case "battery":
-        set(st, "battery", msg.percent, m.at);
+        set(st, "battery", { percent: msg.percent, ...(msg.charging === undefined ? {} : { charging: msg.charging }) }, m.at);
+        break;
+      case "alarms":
+        st.alarms = updateFlags(st.alarms, msg.bits, m.at);
+        break;
+      case "malfunctions":
+        st.malfunctions = updateFlags(st.malfunctions, msg.bits, m.at);
         break;
       case "cgm": {
         const s = msg.session;
@@ -233,6 +249,20 @@ export function ingest(st: PumpState, seen: string[], upload: Upload, now: numbe
   for (const e of freshEvents) for (const name of eventNames(e.bits)) bump(st.events, name);
   pruneBoluses(st, now);
   return fresh.length;
+}
+
+/** The newest bitmask wins; a bit that stays set keeps the time it was first seen. */
+function updateFlags(previous: Flags | undefined, bits: number[], at: number): Flags {
+  if (previous && previous.at > at) return previous;
+  const since: Record<string, number> = {};
+  for (const bit of bits) since[bit] = previous?.since[bit] ?? Math.floor(at);
+  return { at, since };
+}
+
+/** A string that changes whenever an alarm or malfunction starts or clears. */
+export function alarmSignature(st: PumpState): string {
+  const keys = (f: Flags | undefined) => Object.keys(f?.since ?? {}).sort().join(",");
+  return `${keys(st.alarms)}|${keys(st.malfunctions)}`;
 }
 
 /** Learns the pump's clock offset from its latest TimeSinceReset; until one arrives, uses the phone's zone. */
@@ -312,6 +342,64 @@ function bump(counters: Record<string, number>, key: string): void {
   counters[key] = (counters[key] ?? 0) + 1;
 }
 
+// MARK: Delivery
+
+/** Whether a basal rate delivers nothing. */
+const isZero = (b: Basal) => b.source === "suspended" || b.unitsPerHour < 0.0005;
+
+/**
+ * Since when the pump has delivered no insulin: its basal rate is zero (suspended, or Control-IQ
+ * or a temp rate at 0) and no bolus has run since. Null while it's delivering or we don't know.
+ */
+export function noDelivery(st: PumpState): { since: number; suspended: boolean } | null {
+  if (!st.basal) return null;
+  const current: Basal = typeof st.basal.value === "number" ? { unitsPerHour: st.basal.value } : st.basal.value;
+  if (!isZero(current)) return null;
+  // Walk back over the zero-rate points just before now. Status replies carry no source, so the
+  // pump counts as suspended if the latest point that has one says so.
+  let since = st.basal.at;
+  let suspended: boolean | undefined = current.source ? current.source === "suspended" : undefined;
+  const history = st.basalHistory ?? [];
+  for (let i = history.length - 1; i >= 0 && history[i]!.at <= st.basal.at + 1; i--) {
+    const b = history[i]!;
+    if (!isZero(b)) break;
+    since = Math.min(since, b.at);
+    if (suspended === undefined && b.source) suspended = b.source === "suspended";
+  }
+  for (const r of Object.values(st.boluses)) {
+    const end = r.completedAt ?? r.startedAt;
+    if ((r.delivered ?? 0) > 0 && end !== undefined && end > since) since = end;
+  }
+  return { since: Math.floor(since), suspended: suspended ?? false };
+}
+
+export interface AlarmView {
+  /** "alarm:2", "malfunction:5". */
+  id: string;
+  title: string;
+  detail: string;
+  since: number;
+}
+
+function alarmViews(st: PumpState): AlarmView[] {
+  const views = (f: Flags | undefined, kind: string, info: (bit: number) => { title: string; detail: string }) =>
+    Object.entries(f?.since ?? {}).map(([bit, since]) => ({ id: `${kind}:${bit}`, ...info(Number(bit)), since }));
+  return [...views(st.malfunctions, "malfunction", () => MALFUNCTION), ...views(st.alarms, "alarm", alarmInfo)]
+    .sort((a, b) => a.since - b.since);
+}
+
+/** What the alert rules need from an account's pump (see `pumpAlerts` in alerts.ts). */
+export interface PumpAlertInput {
+  updatedAt: number | null;
+  alarms: AlarmView[];
+  noDelivery: { since: number; suspended: boolean } | null;
+}
+
+export function alertInput(st: PumpState | undefined): PumpAlertInput {
+  if (!st || st.updatedAt === undefined) return { updatedAt: null, alarms: [], noDelivery: null };
+  return { updatedAt: Math.floor(st.updatedAt), alarms: alarmViews(st), noDelivery: noDelivery(st) };
+}
+
 // MARK: View
 
 export interface BolusView {
@@ -335,7 +423,11 @@ export interface PumpView {
   currentBolus: BolusView | null;
   basal: { unitsPerHour: number; profileUnitsPerHour: number | null; source: BasalSource | null; at: number } | null;
   cartridge: { units: number; at: number } | null;
-  battery: { percent: number; at: number } | null;
+  battery: { percent: number; charging: boolean | null; at: number } | null;
+  /** Alarms and malfunctions the pump is showing now, oldest first. */
+  alarms: AlarmView[];
+  /** Set while the pump delivers no insulin: since when, and whether it's suspended. */
+  noDelivery: { since: number; suspended: boolean } | null;
   cgmSession: { startedAt: number; endsAt: number } | null;
   /** Basal rates over the last 24 h, oldest first. Each rate holds until the next point. */
   basalHistory: { at: number; unitsPerHour: number; profileUnitsPerHour: number | null; source: BasalSource | null }[];
@@ -367,8 +459,8 @@ export function view(st: PumpState | undefined, now: number, debug = false): Pum
   if (!st || st.updatedAt === undefined) {
     return {
       available: false, updatedAt: null, iob: null, boluses: [], currentBolus: null,
-      basal: null, cartridge: null, battery: null, cgmSession: null, basalHistory: [], siteChange: null,
-      cartridgeChange: null,
+      basal: null, cartridge: null, battery: null, alarms: [], noDelivery: null, cgmSession: null, basalHistory: [],
+      siteChange: null, cartridgeChange: null,
     };
   }
   const at = (r: BolusRecord) => r.startedAt ?? r.completedAt ?? r.seenAt;
@@ -399,7 +491,11 @@ export function view(st: PumpState | undefined, now: number, debug = false): Pum
       return { unitsPerHour: basal.unitsPerHour, profileUnitsPerHour: basal.profileUnitsPerHour ?? null, source: basal.source ?? null };
     }),
     cartridge: stamped(st.cartridge, (units) => ({ units })),
-    battery: stamped(st.battery, (percent) => ({ percent })),
+    battery: stamped(st.battery, (b) => typeof b === "number"
+      ? { percent: b, charging: null }
+      : { percent: b.percent, charging: b.charging ?? null }),
+    alarms: alarmViews(st),
+    noDelivery: noDelivery(st),
     cgmSession: st.cgm?.value ?? null,
     basalHistory: basalWindow(st.basalHistory ?? [], now - BASAL_WINDOW)
       .map((b) => ({ at: b.at, unitsPerHour: b.unitsPerHour, profileUnitsPerHour: b.profileUnitsPerHour ?? null, source: b.source ?? null })),

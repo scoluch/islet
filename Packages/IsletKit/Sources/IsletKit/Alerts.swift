@@ -3,10 +3,17 @@ import Foundation
 /// Conditions that make Islet raise a Live Activity. Declaration order is priority order.
 public enum AlertKind: String, Codable, Sendable, CaseIterable, Comparable {
     case urgentLow
+    /// An alarm or malfunction on the insulin pump (occlusion, empty cartridge, ...).
+    case pumpAlarm
     case low
     case fallingFast
+    /// The pump hasn't delivered insulin for a while (suspended, or basal at zero with no bolus).
+    case noInsulin
     case high
     case risingFast
+
+    /// Alerts that come from the insulin pump rather than glucose.
+    public var isPump: Bool { self == .pumpAlarm || self == .noInsulin }
 
     public static func < (a: AlertKind, b: AlertKind) -> Bool {
         allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)!
@@ -15,6 +22,8 @@ public enum AlertKind: String, Codable, Sendable, CaseIterable, Comparable {
     public var title: String {
         switch self {
         case .urgentLow: "Urgent Low"
+        case .pumpAlarm: "Pump Alarm"
+        case .noInsulin: "No Insulin"
         case .low: "Low"
         case .fallingFast: "Falling Fast"
         case .high: "High"
@@ -25,6 +34,8 @@ public enum AlertKind: String, Codable, Sendable, CaseIterable, Comparable {
     public var symbol: String {
         switch self {
         case .urgentLow: "exclamationmark.triangle.fill"
+        case .pumpAlarm: "exclamationmark.octagon.fill"
+        case .noInsulin: "pause.circle.fill"
         case .low: "arrow.down.to.line"
         case .fallingFast: "chevron.down.2"
         case .high: "arrow.up.to.line"
@@ -50,6 +61,11 @@ public struct AlertSettings: Codable, Equatable, Sendable {
     public var clearAfterMinutes = 20
     /// Keep a Live Activity running at all times, not only during alerts.
     public var alwaysOn = false
+    /// Alarms and malfunctions the pump raises.
+    public var pumpAlarmEnabled = true
+    /// No insulin delivered for `noInsulinMinutes`.
+    public var noInsulinEnabled = true
+    public var noInsulinMinutes = 60
 
     public init() {}
 
@@ -68,6 +84,9 @@ public struct AlertSettings: Codable, Equatable, Sendable {
         fallRate = try c.decodeIfPresent(Double.self, forKey: .fallRate) ?? d.fallRate
         clearAfterMinutes = try c.decodeIfPresent(Int.self, forKey: .clearAfterMinutes) ?? d.clearAfterMinutes
         alwaysOn = try c.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? d.alwaysOn
+        pumpAlarmEnabled = try c.decodeIfPresent(Bool.self, forKey: .pumpAlarmEnabled) ?? d.pumpAlarmEnabled
+        noInsulinEnabled = try c.decodeIfPresent(Bool.self, forKey: .noInsulinEnabled) ?? d.noInsulinEnabled
+        noInsulinMinutes = try c.decodeIfPresent(Int.self, forKey: .noInsulinMinutes) ?? d.noInsulinMinutes
     }
 }
 
@@ -139,6 +158,30 @@ public enum AlertEngine {
             }
         }
         return result.sorted()
+    }
+
+    /// Pump alerts need news from the pump phone: after this long without any, the pump's state is unknown.
+    public static let pumpSilentAfter: TimeInterval = 3600
+
+    /// Active pump alerts. Nothing while the pump phone has been silent for an hour.
+    public static func pumpAlerts(_ pump: PumpSnapshot?, settings: AlertSettings, now: Date = .now) -> [AlertKind] {
+        guard let pump, let updated = pump.updated, now.timeIntervalSince(updated) <= pumpSilentAfter else { return [] }
+        var result: [AlertKind] = []
+        if settings.pumpAlarmEnabled, !pump.alarms.isEmpty { result.append(.pumpAlarm) }
+        if settings.noInsulinEnabled, let stopped = pump.noDelivery,
+           now.timeIntervalSince(stopped.date) >= TimeInterval(settings.noInsulinMinutes * 60) {
+            result.append(.noInsulin)
+        }
+        return result
+    }
+
+    /// The pump line for the Live Activity: what's wrong and since when, for the active pump alerts.
+    public static func pumpNote(_ alerts: [AlertKind], pump: PumpSnapshot?) -> (note: String, since: Date)? {
+        if alerts.contains(.pumpAlarm), let alarm = pump?.alarms.last { return (alarm.title, alarm.date) }
+        if alerts.contains(.noInsulin), let stopped = pump?.noDelivery {
+            return (stopped.suspended ? "Suspended" : "No insulin", stopped.date)
+        }
+        return nil
     }
 
     /// Which of `alerts` deserve a sound: those not active at any point in the last `clearAfter`.
@@ -218,13 +261,19 @@ public struct GlucoseActivityState: Codable, Hashable, Sendable {
     public var targetHigh: Int
     public var urgentLow: Int
     public var history: [SparkPoint]
+    /// With a pump alert: what's wrong ("Occlusion", "Suspended") and since when (Unix seconds).
+    public var pumpNote: String?
+    public var pumpSince: Int?
 
     public static let historyMinutes = 120
+
+    public var pumpSinceDate: Date? { pumpSince.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
 
     public var date: Date { Date(timeIntervalSince1970: TimeInterval(timestamp)) }
 
     public init(value: Int, trend: Trend, date: Date, delta: Int?, alerts: [AlertKind], unit: GlucoseUnit,
-                targetLow: Int, targetHigh: Int, urgentLow: Int, history: [SparkPoint]) {
+                targetLow: Int, targetHigh: Int, urgentLow: Int, history: [SparkPoint],
+                pumpNote: String? = nil, pumpSince: Date? = nil) {
         self.value = value
         self.trend = trend
         self.timestamp = Int(date.timeIntervalSince1970)
@@ -235,17 +284,21 @@ public struct GlucoseActivityState: Codable, Hashable, Sendable {
         self.targetHigh = targetHigh
         self.urgentLow = urgentLow
         self.history = history
+        self.pumpNote = pumpNote
+        self.pumpSince = pumpSince.map { Int($0.timeIntervalSince1970) }
     }
 
-    public init?(readings: [GlucoseReading], settings: IsletSettings, alerts: [AlertKind]) {
+    public init?(readings: [GlucoseReading], settings: IsletSettings, alerts: [AlertKind], pump: PumpSnapshot? = nil) {
         guard let latest = readings.last else { return nil }
         let history = readings
             .map { SparkPoint(m: Int(latest.date.timeIntervalSince($0.date) / 60), v: $0.value) }
             .filter { $0.m <= Self.historyMinutes }
+        let note = AlertEngine.pumpNote(alerts, pump: pump)
         self.init(value: latest.value, trend: latest.trend, date: latest.date,
                   delta: GlucoseMath.delta(readings), alerts: alerts, unit: settings.unit,
                   targetLow: settings.targetLow, targetHigh: settings.targetHigh,
-                  urgentLow: settings.alerts.urgentLow, history: history)
+                  urgentLow: settings.alerts.urgentLow, history: history,
+                  pumpNote: note?.note, pumpSince: note?.since)
     }
 
     public var level: GlucoseLevel {

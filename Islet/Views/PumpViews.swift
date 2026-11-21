@@ -141,6 +141,18 @@ struct PumpCard: View {
                     }
                 }
 
+                ForEach(pump.alarms) { alarm in
+                    notice(symbol: AlertKind.pumpAlarm.symbol, color: Palette.color(for: .pumpAlarm),
+                           title: alarm.title, detail: alarm.detail, since: alarm.date, now: now)
+                }
+                if let stopped = pump.noDelivery, stopped.suspended || now.timeIntervalSince(stopped.date) >= 15 * 60 {
+                    let length = Self.duration(now.timeIntervalSince(stopped.date))
+                    notice(symbol: AlertKind.noInsulin.symbol, color: Palette.color(for: .noInsulin),
+                           title: stopped.suspended ? "Suspended for \(length)" : "No insulin for \(length)",
+                           detail: stopped.suspended ? "Insulin delivery is stopped." : "Basal is at zero and no bolus has run.",
+                           since: nil, now: now)
+                }
+
                 HStack(alignment: .top, spacing: 0) {
                     metric("On board", pump.iob.map { Self.units($0.units) } ?? "–", "U")
                     lastBolus(now: now)
@@ -161,7 +173,13 @@ struct PumpCard: View {
                             Label("\(Int(cartridge.units.rounded())) U left", systemImage: "cylinder.split.1x2")
                         }
                         if let battery = pump.battery {
-                            Label("\(battery.percent)%", systemImage: Self.batterySymbol(battery.percent))
+                            if battery.charging == true {
+                                Label("\(battery.percent)%", systemImage: "battery.100percent.bolt")
+                                    .foregroundStyle(Palette.inRange)
+                                    .accessibilityLabel("Battery \(battery.percent)%, charging")
+                            } else {
+                                Label("\(battery.percent)%", systemImage: Self.batterySymbol(battery.percent))
+                            }
                         }
                         Spacer()
                     }
@@ -171,6 +189,33 @@ struct PumpCard: View {
             }
         }
         .card()
+    }
+
+    /// A pump alarm, or delivery being stopped: tinted, above the numbers.
+    private func notice(symbol: String, color: Color, title: String, detail: String, since: Date?, now: Date) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if let since {
+                Text(HeroView.age(of: since, now: now))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder

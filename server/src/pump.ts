@@ -104,8 +104,12 @@ export type StatusMessage =
   | { kind: "basal"; unitsPerHour: number; profileUnitsPerHour: number }
   /** InsulinStatusResponse (37): insulin left in the cartridge. */
   | { kind: "cartridge"; units: number; estimate: boolean }
-  /** CurrentBatteryV1Response (53) / CurrentBatteryV2Response (-111): the percentage the pump shows (IBC). */
-  | { kind: "battery"; percent: number }
+  /** CurrentBatteryV1Response (53) / CurrentBatteryV2Response (-111): the percentage the pump shows (IBC);
+   *  V2 also says whether it's charging. */
+  | { kind: "battery"; percent: number; charging?: boolean }
+  /** AlarmStatusResponse (71) / MalfunctionBitmaskStatusResponse (119): the bits that are active. */
+  | { kind: "alarms"; bits: number[] }
+  | { kind: "malfunctions"; bits: number[] }
   /** CgmStatusV2Response (-65). Times are pump time; `session` is null when no session is running. */
   | { kind: "cgm"; session: { startedAt: number; duration: number; remaining: number } | null }
   /** TimeSinceResetResponse (55): the pump's clock. */
@@ -258,9 +262,17 @@ export function decodeStatus(op: number, c: Uint8Array): StatusMessage {
       // InsulinStatusResponse: currentInsulinAmount u16 (whole units), isEstimate u8, insulinLowAmount u8.
       return { kind: "cartridge", units: u16(c, 0), estimate: u8(c, 2) !== 0 };
     case 53:
-    case -111:
-      // CurrentBatteryV1/V2Response: abc u8, ibc u8 (getBatteryPercent: "charge remaining as the pump displays it"), ...
+      // CurrentBatteryV1Response: abc u8, ibc u8 (getBatteryPercent: "charge remaining as the pump displays it").
       return { kind: "battery", percent: u8(c, 1) };
+    case -111:
+      // CurrentBatteryV2Response: abc u8, ibc u8, chargingStatus u8 (isCharging: == 1), 4 × u16 unknown.
+      return { kind: "battery", percent: u8(c, 1), charging: u8(c, 2) === 1 };
+    case 71:
+      // AlarmStatusResponse: intMap u64, one bit per AlarmResponseType id.
+      return { kind: "alarms", bits: setBits(c) };
+    case 119:
+      // MalfunctionBitmaskStatusResponse: bitmask u64.
+      return { kind: "malfunctions", bits: setBits(c) };
     case -65: {
       // CgmStatusV2Response: sessionState u8 (0 stopped, 1 start pending, 2 active, 3 stop pending, 4 unknown),
       // lastCalibration u32, sensorStarted u32, transmitterBattery u8, sessionDuration u32 s,
@@ -280,6 +292,46 @@ export function decodeStatus(op: number, c: Uint8Array): StatusMessage {
       return { kind: "ignored", name: known.name };
   }
 }
+
+/** The indices of the set bits in an 8-byte little-endian bitmask. */
+function setBits(c: Uint8Array): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < 64; i++) if ((c[i >> 3]! >> (i & 7)) & 1) out.push(i);
+  return out;
+}
+
+/** What each AlarmStatusResponse.AlarmResponseType bit means, in the user's terms. Several bits share a meaning. */
+const CARTRIDGE_ERROR = { title: "Cartridge error", detail: "Replace the cartridge." };
+const OCCLUSION = { title: "Occlusion", detail: "Insulin can't get through. Check your site and tubing, then resume." };
+const TEMPERATURE = { title: "Temperature", detail: "The pump is too hot or cold to deliver insulin safely." };
+const RESUME = { title: "Resume pump", detail: "Insulin delivery is off. Resume it soon." };
+export const ALARMS: Record<number, { title: string; detail: string }> = {
+  0: CARTRIDGE_ERROR, 1: CARTRIDGE_ERROR, 5: CARTRIDGE_ERROR, 6: CARTRIDGE_ERROR, 9: CARTRIDGE_ERROR,
+  16: CARTRIDGE_ERROR, 20: CARTRIDGE_ERROR, 29: CARTRIDGE_ERROR, 30: CARTRIDGE_ERROR, 31: CARTRIDGE_ERROR, 34: CARTRIDGE_ERROR,
+  2: OCCLUSION, 26: OCCLUSION,
+  3: { title: "Pump reset", detail: "The pump restarted. Insulin on board was reset to 0." },
+  7: { title: "Auto-off", detail: "The pump will stop delivering insulin because it hasn't been used." },
+  8: { title: "Empty cartridge", detail: "The cartridge is out of insulin. Fill a new one." },
+  10: TEMPERATURE, 11: TEMPERATURE, 15: TEMPERATURE,
+  12: { title: "Battery shutdown", detail: "The battery is nearly empty and the pump will turn off. Charge it now." },
+  14: { title: "Invalid date", detail: "The pump's date is invalid." },
+  18: RESUME, 23: RESUME,
+  21: { title: "Altitude", detail: "The pump is too high to deliver insulin safely." },
+  22: { title: "Stuck button", detail: "The pump button may be stuck." },
+  24: { title: "Air pressure", detail: "Air pressure is out of range for safe delivery." },
+  25: { title: "Cartridge removed", detail: "Fill and load a new cartridge." },
+  32: { title: "No cartridge", detail: "No cartridge is loaded." },
+  33: { title: "Low power", detail: "The battery can't power insulin delivery. Charge the pump." },
+  35: { title: "Motor failure", detail: "The pump can't deliver insulin." },
+  36: { title: "Motor stall", detail: "The pump can't deliver insulin." },
+  37: { title: "Pump reset", detail: "The pump restarted." },
+};
+
+export function alarmInfo(bit: number): { title: string; detail: string } {
+  return ALARMS[bit] ?? { title: "Pump alarm", detail: `Check the pump (alarm ${bit}).` };
+}
+
+export const MALFUNCTION = { title: "Malfunction", detail: "The pump stopped delivering insulin. Check it now." };
 
 // MARK: History characteristic
 

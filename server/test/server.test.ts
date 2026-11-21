@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  activityState, announce, decide, DEFAULT_SETTINGS, evaluate, normalizeSettings, type Reading,
+  activityState, announce, decide, DEFAULT_SETTINGS, describePump, evaluate, normalizeSettings, pumpAlerts, sortAlerts,
+  type Reading,
 } from "../src/alerts";
+import type { PumpAlertInput } from "../src/pumpstate";
 import { payload, providerToken } from "../src/apns";
 import { mapError, parseReadings } from "../src/dexcom";
 import { open, seal } from "../src/secrets";
@@ -98,6 +100,46 @@ describe("alert engine (mirrors IsletKit AlertTests)", () => {
     expect(s2.alerts.high).toBe(200);
     expect(s2.alerts.low).toBe(70);
     expect("bogus" in s2.alerts).toBe(false);
+  });
+});
+
+describe("pump alerts", () => {
+  const s = DEFAULT_SETTINGS.alerts;
+  const occlusion = { id: "alarm:2", title: "Occlusion", detail: "Check your site.", since: NOW - 120 };
+  const input = (p: Partial<PumpAlertInput>): PumpAlertInput => ({ updatedAt: NOW - 60, alarms: [], noDelivery: null, ...p });
+
+  it("alerts on the pump's alarms", () => {
+    expect(pumpAlerts(input({ alarms: [occlusion] }), s, NOW)).toEqual(["pumpAlarm"]);
+    expect(pumpAlerts(input({ alarms: [occlusion] }), { ...s, pumpAlarmEnabled: false }, NOW)).toEqual([]);
+    expect(describePump("pumpAlarm", input({ alarms: [occlusion] }), NOW)).toEqual({ title: "Pump: Occlusion", body: "Check your site." });
+  });
+
+  it("alerts when no insulin has been delivered for a while", () => {
+    const stopped = (minutes: number, suspended = false) => input({ noDelivery: { since: NOW - minutes * 60, suspended } });
+    expect(pumpAlerts(stopped(59), s, NOW)).toEqual([]);
+    expect(pumpAlerts(stopped(60), s, NOW)).toEqual(["noInsulin"]);
+    expect(pumpAlerts(stopped(20), { ...s, noInsulinMinutes: 15 }, NOW)).toEqual(["noInsulin"]);
+    expect(pumpAlerts(stopped(90), { ...s, noInsulinEnabled: false }, NOW)).toEqual([]);
+    expect(describePump("noInsulin", stopped(75, true), NOW)?.title).toBe("Pump Suspended");
+    expect(describePump("noInsulin", stopped(75), NOW)?.body).toBe("The pump hasn't delivered insulin for 1 h 15 min.");
+  });
+
+  it("says nothing once the pump phone has been silent for an hour", () => {
+    expect(pumpAlerts(input({ updatedAt: NOW - 3601, alarms: [occlusion] }), s, NOW)).toEqual([]);
+    expect(pumpAlerts(null, s, NOW)).toEqual([]);
+  });
+
+  it("ranks pump alerts with glucose alerts and shows them on the activity", () => {
+    expect(sortAlerts(["high", "noInsulin", "pumpAlarm", "urgentLow", "high"])).toEqual(["urgentLow", "pumpAlarm", "noInsulin", "high"]);
+    const state = activityState(series([150, 152]), DEFAULT_SETTINGS, ["pumpAlarm"], input({ alarms: [occlusion] }))!;
+    expect(state).toMatchObject({ alerts: ["pumpAlarm"], pumpNote: "Occlusion", pumpSince: NOW - 120 });
+    expect(activityState(series([150, 152]), DEFAULT_SETTINGS, ["high"], input({ alarms: [occlusion] }))).not.toHaveProperty("pumpNote");
+  });
+
+  it("defaults pump alert settings for older apps", () => {
+    expect(normalizeSettings({ alerts: { high: 250 } }).alerts).toMatchObject({
+      high: 250, pumpAlarmEnabled: true, noInsulinEnabled: true, noInsulinMinutes: 60,
+    });
   });
 });
 

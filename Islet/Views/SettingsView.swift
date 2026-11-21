@@ -7,6 +7,9 @@ struct SettingsView: View {
     @State private var confirmSignOut = false
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
 
+    /// Pump alerts only mean something with pump data, which comes through the push server.
+    private var showsPumpAlerts: Bool { store.pump != nil || store.pumpLink.role == .pump }
+
     var body: some View {
         @Bindable var store = store
         let unit = store.settings.unit
@@ -56,10 +59,25 @@ struct SettingsView: View {
                              isOn: $store.settings.alerts.risingEnabled) {
                         RateStepper(value: $store.settings.alerts.riseRate, unit: unit)
                     }
+                    if showsPumpAlerts {
+                        AlertRow(title: "Pump alarm", symbol: AlertKind.pumpAlarm.symbol, color: Palette.color(for: .pumpAlarm),
+                                 isOn: $store.settings.alerts.pumpAlarmEnabled) {
+                            EmptyView()
+                        }
+                        AlertRow(title: "No insulin", symbol: AlertKind.noInsulin.symbol, color: Palette.color(for: .noInsulin),
+                                 isOn: $store.settings.alerts.noInsulinEnabled) {
+                            Picker("For at least", selection: $store.settings.alerts.noInsulinMinutes) {
+                                ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) {
+                                    Text(PumpCard.duration(TimeInterval($0 * 60))).tag($0)
+                                }
+                            }
+                        }
+                    }
                 } header: {
                     Text("Alert conditions")
                 } footer: {
-                    Text("When any enabled condition is met, Islet shows a Live Activity on your Lock Screen, in the Dynamic Island and on Apple Watch. Rates are measured over the last 15 minutes; Dexcom's single arrow is about \(unit == .mgdL ? "2 mg/dL" : "0.11 mmol/L") per minute.")
+                    Text("When any enabled condition is met, Islet shows a Live Activity on your Lock Screen, in the Dynamic Island and on Apple Watch. Rates are measured over the last 15 minutes; Dexcom's single arrow is about \(unit == .mgdL ? "2 mg/dL" : "0.11 mmol/L") per minute."
+                         + (showsPumpAlerts ? " Pump alerts come from the phone paired with the pump through your push server: a pump alarm such as an occlusion, or no insulin delivered (suspended, or basal at zero with no bolus) for the time you choose. They stop once that phone hasn't heard from the pump for an hour." : ""))
                 }
 
                 Section {

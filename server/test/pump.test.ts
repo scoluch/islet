@@ -3,7 +3,9 @@ import {
   clockOffset, decodeHistoryEntry, decodeStatus, eventNames, hexToBytes, parseHistoryStream, pumpTimeToUnix, PUMP_EPOCH,
   type HistoryEntry,
 } from "../src/pump";
-import { emptyState, ingest, parseUpload, view, type Upload, type UploadMessage } from "../src/pumpstate";
+import {
+  alarmSignature, emptyState, ingest, noDelivery, parseUpload, view, type Upload, type UploadMessage,
+} from "../src/pumpstate";
 
 // Cargo test vectors come from pumpX2's own tests (messages/src/test/.../response), with the
 // framing (opcode, txId, length, CRC) stripped, or are synthetic. None are from a real capture.
@@ -75,12 +77,22 @@ describe("pump status decoders", () => {
     expect((status(-69, v3("03")) as { bolus: { final: boolean } }).bolus.final).toBe(false);
   });
 
+  it("decodes active alarms and malfunctions (AlarmStatusResponse, MalfunctionBitmaskStatusResponse)", () => {
+    expect(status(71, "0000000000000000")).toEqual({ kind: "alarms", bits: [] });
+    // OCCLUSION_ALARM (2) and OCCLUSION_ALARM2 (26), EMPTY_CARTRIDGE_ALARM (8), bit 63.
+    expect(status(71, "0401000400000080")).toEqual({ kind: "alarms", bits: [2, 8, 26, 63] });
+    expect(status(119, "2000000000000000")).toEqual({ kind: "malfunctions", bits: [5] });
+    expect(status(71, "04")).toEqual({ kind: "invalid", name: "AlarmStatus" });
+  });
+
   it("decodes basal, cartridge, battery and clock", () => {
     expect(status(41, "200300000000000001")).toEqual({ kind: "basal", unitsPerHour: 0, profileUnitsPerHour: 0.8 });
     expect(status(37, "00000023")).toEqual({ kind: "cartridge", units: 0, estimate: false });
     expect(status(37, `${le(142, 2)}0123`)).toEqual({ kind: "cartridge", units: 142, estimate: true });
     // "V2.5 API: pump displays battery at 10%": abc 27, ibc 10.
-    expect(status(-111, "1b0a000000000000000000")).toEqual({ kind: "battery", percent: 10 });
+    expect(status(-111, "1b0a000000000000000000")).toEqual({ kind: "battery", percent: 10, charging: false });
+    // CurrentBatteryV2Response.isCharging: chargingStatus == 1.
+    expect(status(-111, "1b0a010000000000000000")).toEqual({ kind: "battery", percent: 10, charging: true });
     expect(status(53, "6464")).toEqual({ kind: "battery", percent: 100 });
     expect(status(55, "f988a31a69290000")).toEqual({ kind: "clock", pumpTime: 446925049, sinceReset: 10601 });
   });
@@ -193,8 +205,8 @@ describe("account pump state", () => {
   it("is unavailable until something is uploaded", () => {
     expect(view(undefined, NOW)).toEqual({
       available: false, updatedAt: null, iob: null, boluses: [], currentBolus: null,
-      basal: null, cartridge: null, battery: null, cgmSession: null, basalHistory: [], siteChange: null,
-      cartridgeChange: null,
+      basal: null, cartridge: null, battery: null, alarms: [], noDelivery: null, cgmSession: null, basalHistory: [],
+      siteChange: null, cartridgeChange: null,
     });
     expect(view(emptyState(), NOW).available).toBe(false);
   });
@@ -215,7 +227,8 @@ describe("account pump state", () => {
     expect(view(st, NOW)).toEqual({
       available: true, updatedAt: t,
       iob: { units: 6.292, at: t }, boluses: [], currentBolus: null,
-      basal: { unitsPerHour: 1.25, profileUnitsPerHour: 1, source: null, at: t }, cartridge: { units: 120, at: t }, battery: { percent: 75, at: t },
+      basal: { unitsPerHour: 1.25, profileUnitsPerHour: 1, source: null, at: t }, cartridge: { units: 120, at: t },
+      battery: { percent: 75, charging: false, at: t }, alarms: [], noDelivery: null,
       cgmSession: { startedAt: t - 86400, endsAt: t - 86400 + 864000 },
       basalHistory: [{ at: t, unitsPerHour: 1.25, profileUnitsPerHour: 1, source: null }],
       siteChange: null, cartridgeChange: null,
@@ -228,6 +241,45 @@ describe("account pump state", () => {
     expect(st.clock).toEqual({ offset: -5 * 3600, source: "phone", at: NOW });
     // The zone alone can't account for the pump running 4 s slow.
     expect(view(st, NOW).currentBolus).toEqual({ id: 5, units: 2, at: NOW - 30 - 4, auto: false, ...NO_INPUTS });
+  });
+
+  it("tracks alarms from when they start until they clear", () => {
+    const st = emptyState();
+    const alarms = (hex: string, at: number) => msg(71, hex, at);
+    const before = alarmSignature(st);
+    ingest(st, [], upload([alarms("0400000000000000", NOW - 600)]), NOW);
+    const occlusion = { id: "alarm:2", title: "Occlusion", since: NOW - 600 };
+    expect(view(st, NOW).alarms).toMatchObject([occlusion]);
+    expect(alarmSignature(st)).not.toBe(before);
+    // Still active, now with an empty cartridge too: the occlusion keeps its start.
+    ingest(st, [], upload([alarms("0401000000000000", NOW - 60)]), NOW);
+    expect(view(st, NOW).alarms).toMatchObject([occlusion, { id: "alarm:8", title: "Empty cartridge", since: NOW - 60 }]);
+    // A late, older status doesn't bring back what's newer.
+    ingest(st, [], upload([alarms("0000000000000000", NOW - 300)]), NOW);
+    expect(view(st, NOW).alarms).toHaveLength(2);
+    ingest(st, [], upload([alarms("0000000000000000", NOW - 30), msg(119, "0100000000000000", NOW - 30)]), NOW);
+    expect(view(st, NOW).alarms).toMatchObject([{ id: "malfunction:0", title: "Malfunction", since: NOW - 30 }]);
+  });
+
+  it("reports charging", () => {
+    const st = emptyState();
+    ingest(st, [], upload([msg(-111, "4b4b010000000000000000", NOW - 30)]), NOW);
+    expect(view(st, NOW).battery).toEqual({ percent: 75, charging: true, at: NOW - 30 });
+    // Stored before charging was tracked.
+    st.battery = { value: 60, at: NOW - 10 };
+    expect(view(st, NOW).battery).toEqual({ percent: 60, charging: null, at: NOW - 10 });
+  });
+
+  it("knows since when no insulin has been delivered", () => {
+    const st = emptyState();
+    const basal = (milli: number, at: number) => msg(41, `${le(1000, 4)}${le(milli, 4)}00`, at);
+    ingest(st, [], upload([basal(800, NOW - 7200), basal(0, NOW - 3600), basal(0, NOW - 1800), basal(0, NOW - 60)]), NOW);
+    expect(view(st, NOW).noDelivery).toEqual({ since: NOW - 3600, suspended: false });
+    // A bolus since then counts as insulin.
+    ingest(st, [], upload([clock(NOW - 600), msg(-127, stream(delivery(7, NOW - 900, 1, 500)), NOW - 600, 2, "history")]), NOW);
+    expect(noDelivery(st)?.since).toBe(NOW - 900);
+    ingest(st, [], upload([basal(600, NOW - 30)]), NOW);
+    expect(view(st, NOW).noDelivery).toBeNull();
   });
 
   it("keeps the newest value when uploads arrive out of order", () => {

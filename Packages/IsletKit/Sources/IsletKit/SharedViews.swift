@@ -47,9 +47,9 @@ public enum Palette {
 
     public static func color(for alert: AlertKind) -> Color {
         switch alert {
-        case .urgentLow: urgentLow
+        case .urgentLow, .pumpAlarm: urgentLow
         case .low, .fallingFast: low
-        case .high, .risingFast: high
+        case .high, .risingFast, .noInsulin: high
         }
     }
 
