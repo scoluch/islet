@@ -3,7 +3,7 @@
 //
 // API (all routes need `Authorization: Bearer <ISLET_API_KEY>`; :id is a device UUID chosen by the app):
 //   PUT    /v1/devices/:id        register: { credentials, settings, environment, pushToStartToken? }
-//   PATCH  /v1/devices/:id        update:   { settings?, pinned?, pushToStartToken?, activity?, suppress? }
+//   PATCH  /v1/devices/:id        update:   { settings?, pinned?, pushToStartToken?, activity?, suppress?, activityEnded? }
 //   GET    /v1/devices/:id        status
 //   DELETE /v1/devices/:id        sign out: ends the activity and erases everything
 //   POST   /v1/devices/:id/poll   poll Dexcom now (debugging)

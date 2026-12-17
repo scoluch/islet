@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Account } from "./account";
+import { reportEnded, reportToken, type ActivityTracking } from "./activity";
 import {
   activityState, ALERT_TITLES, announce, decide, describe, describePump, evaluate, isStale, normalizeSettings, PUMP_ALERTS,
   pumpAlerts, sortAlerts, STALE_AFTER,
@@ -17,14 +18,12 @@ const ACTIVITY_LIFETIME = 8 * 3600 - 120;
 const FETCH_MINUTES = 150;
 const FETCH_COUNT = 32;
 
-interface DeviceState {
+interface DeviceState extends ActivityTracking {
   credentials: string; // sealed Credentials
   session: Session;
   settings: Settings;
   environment: ApnsEnvironment;
   pushToStartToken?: string;
-  /** Our belief about the device's Live Activity. `token` arrives from the app after a push-to-start. */
-  activity?: { id?: string; token?: string; startedAt: number };
   pinned: boolean;
   lastAlertAt?: number;
   lastAlerts: AlertKind[];
@@ -56,10 +55,12 @@ export interface PatchInput {
   environment?: ApnsEnvironment;
   pinned?: boolean;
   pushToStartToken?: string | null;
-  /** The app reports the running activity's update token, or `null` when the activity ended. */
+  /** The app reports the running activity's update token, or `null` when the phone has no activity at all. */
   activity?: { id: string; token: string } | null;
   /** With `activity: null`: the user ended it on purpose, so don't restart for the current alerts. */
   suppress?: boolean;
+  /** One activity is over; `dismissed` if it was removed from the Lock Screen. Ignored unless it's the current one. */
+  activityEnded?: { id: string; dismissed?: boolean };
 }
 
 export type Result<T = unknown> = { ok: true; value: T } | { ok: false; status: number; error: string };
@@ -89,6 +90,7 @@ export class Device extends DurableObject<Env> {
       environment: input.environment === "production" ? "production" : "sandbox",
       pushToStartToken: input.pushToStartToken ?? previous?.pushToStartToken,
       activity: previous?.activity,
+      endedActivities: previous?.endedActivities,
       pinned: previous?.pinned ?? false,
       lastAlerts: previous?.lastAlerts ?? [],
       alertHistory: previous?.alertHistory,
@@ -118,8 +120,17 @@ export class Device extends DurableObject<Env> {
       st.activity = undefined;
       st.pinned = false;
       if (input.suppress) st.suppressed = [...st.lastAlerts];
-    } else if (input.activity) {
-      st.activity = { startedAt: st.activity?.startedAt ?? now(), ...input.activity };
+    } else if (input.activity?.id && input.activity.token) {
+      if (reportToken(st, input.activity, now())) {
+        // We'd lost track of this one: refresh it, or end it if it's no longer needed.
+        st.lastPushedReadingAt = undefined;
+        pollSoon = true;
+      }
+    }
+    if (input.activityEnded?.id && reportEnded(st, input.activityEnded.id)) {
+      st.pinned = false;
+      // Dismissed from the Lock Screen: the user doesn't want it for these alerts.
+      if (input.activityEnded.dismissed) st.suppressed = [...st.lastAlerts];
     }
     await this.save();
     if (pollSoon) await this.pollSoon();
@@ -139,7 +150,7 @@ export class Device extends DurableObject<Env> {
       lastReading: st.lastReading ?? null,
       alerts: st.lastAlerts,
       pinned: st.pinned,
-      activity: st.activity ? { running: true, hasToken: !!st.activity.token, startedAt: st.activity.startedAt } : { running: false },
+      activity: st.activity ? { running: true, id: st.activity.id, hasToken: !!st.activity.token, startedAt: st.activity.startedAt } : { running: false },
       hasPushToStartToken: !!st.pushToStartToken,
       lastPush: st.lastPush ?? null,
       error: st.fatalError ?? st.lastError ?? null,
@@ -236,7 +247,12 @@ export class Device extends DurableObject<Env> {
 
     st.lastPollAt = t;
     st.lastReading = readings.at(-1) ?? st.lastReading;
-    if (st.activity && t - st.activity.startedAt > ACTIVITY_LIFETIME) st.activity = undefined;
+    if (st.activity && t - st.activity.startedAt > ACTIVITY_LIFETIME) {
+      const { token } = st.activity;
+      const last = token ? activityState(readings, st.settings, []) : null;
+      st.activity = undefined;
+      if (token && last) await this.push(st, token, { event: "end", state: last });
+    }
 
     const stale = isStale(readings, t);
     const pump = await this.pumpAlertInput();
@@ -296,6 +312,13 @@ export class Device extends DurableObject<Env> {
       sound: fresh.length > 0,
     };
 
+    // Kept in Workers Logs, to see why an activity did or didn't change. No glucose values or tokens.
+    console.log(JSON.stringify({
+      decision, alerts, stale, pinned: st.pinned, suppressed: st.suppressed, environment: st.environment,
+      activity: st.activity ? { id: st.activity.id, hasToken: !!st.activity.token, age: t - st.activity.startedAt } : null,
+      lastPush: st.lastPush ?? null,
+    }));
+
     switch (decision) {
       case "start": {
         const onlySuppressed = alerts.length > 0 && alerts.every((a) => st.suppressed.includes(a));
@@ -305,7 +328,8 @@ export class Device extends DurableObject<Env> {
           return;
         }
         const result = await this.push(st, st.pushToStartToken, { event: "start", state, alert });
-        if (result.ok) st.activity = { startedAt: t };
+        // The phone can report the new activity before APNs has answered us; keep what it said.
+        if (result.ok) st.activity ??= { startedAt: t };
         else if (result.tokenInvalid) st.pushToStartToken = undefined;
         break;
       }
@@ -316,13 +340,16 @@ export class Device extends DurableObject<Env> {
           st.lastPumpNote === state.pumpNote)) return;
         st.lastPumpNote = state.pumpNote;
         const result = await this.push(st, token, { event: "update", state, alert: fresh.length > 0 ? alert : undefined });
-        if (result.tokenInvalid) st.activity = undefined;
+        if (result.tokenInvalid && st.activity?.token === token) st.activity = undefined;
         break;
       }
       case "end": {
         const token = st.activity?.token;
-        if (token) await this.push(st, token, { event: "end", state });
-        st.activity = undefined;
+        const result = token ? await this.push(st, token, { event: "end", state }) : undefined;
+        // If the push didn't get through, keep the activity and end it at the next poll.
+        if (result && !result.ok && !result.tokenInvalid) return;
+        // Without a token we can't end it; the app reports it again when it next runs.
+        if (st.activity?.token === token) st.activity = undefined;
         break;
       }
       case "none":

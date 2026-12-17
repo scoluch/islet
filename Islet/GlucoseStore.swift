@@ -220,7 +220,7 @@ final class GlucoseStore {
         await syncActivity()
     }
 
-    /// On foreground: refresh server status, re-registering if the server lost this device.
+    /// On foreground and in background refresh: refresh server status, re-registering if the server lost this device.
     private func checkServer() async {
         guard isServerManaged else { return }
         await server.refreshStatus()
@@ -277,6 +277,7 @@ final class GlucoseStore {
     func handleBackgroundRefresh() async {
         Self.scheduleBackgroundRefresh()
         await refresh()
+        await checkServer()
     }
 
     nonisolated static func scheduleBackgroundRefresh() {
