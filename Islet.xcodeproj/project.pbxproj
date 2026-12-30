@@ -306,12 +306,16 @@
 				CODE_SIGN_ENTITLEMENTS = Config/Islet.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
-				DEVELOPMENT_TEAM = G3V66M4637;
+				DEVELOPMENT_TEAM = 2VW9B8G385;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Islet-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Islet;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "On the phone paired with your insulin pump, Islet listens to the pump's Bluetooth traffic to share insulin on board and boluses with your other devices.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -321,7 +325,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = org.mutable.islet;
+				PRODUCT_BUNDLE_IDENTIFIER = com.scottluchetti.islet;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -338,12 +342,16 @@
 				CODE_SIGN_ENTITLEMENTS = Config/Islet.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
-				DEVELOPMENT_TEAM = G3V66M4637;
+				DEVELOPMENT_TEAM = 2VW9B8G385;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Islet-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Islet;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "On the phone paired with your insulin pump, Islet listens to the pump's Bluetooth traffic to share insulin on board and boluses with your other devices.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -353,7 +361,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = org.mutable.islet;
+				PRODUCT_BUNDLE_IDENTIFIER = com.scottluchetti.islet;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -367,6 +375,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/IsletWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 2VW9B8G385;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/IsletWidgets-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Islet;
@@ -376,7 +385,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = org.mutable.islet.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = com.scottluchetti.islet.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -391,6 +400,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/IsletWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 2VW9B8G385;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/IsletWidgets-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Islet;
@@ -400,7 +410,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = org.mutable.islet.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = com.scottluchetti.islet.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

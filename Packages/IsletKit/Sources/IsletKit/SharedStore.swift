@@ -3,7 +3,7 @@ import Foundation
 /// What the app shares with its widget extension through the app group: the account mode, settings,
 /// and the most recent readings. Secrets live in `Keychain`.
 public enum SharedStore {
-    public static let appGroup = "group.org.mutable.islet"
+    public static let appGroup = "group.com.scottluchetti.islet"
     /// How much history the widgets show and keep.
     public static let historyWindow: TimeInterval = 3 * 3600
 

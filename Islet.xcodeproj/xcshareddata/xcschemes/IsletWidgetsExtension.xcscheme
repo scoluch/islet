@@ -17,6 +17,7 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "1A0000000000000000000021"
                BuildableName = "IsletWidgetsExtension.appex"
+               BlueprintName = "IsletWidgetsExtension"
                ReferencedContainer = "container:Islet.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -30,6 +31,7 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "1A0000000000000000000020"
                BuildableName = "Islet.app"
+               BlueprintName = "Islet"
                ReferencedContainer = "container:Islet.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -61,6 +63,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "1A0000000000000000000020"
             BuildableName = "Islet.app"
+            BlueprintName = "Islet"
             ReferencedContainer = "container:Islet.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -96,6 +99,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "1A0000000000000000000020"
             BuildableName = "Islet.app"
+            BlueprintName = "Islet"
             ReferencedContainer = "container:Islet.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
