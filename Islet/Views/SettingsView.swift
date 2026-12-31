@@ -2,6 +2,7 @@ import IsletKit
 import SwiftUI
 
 struct SettingsView: View {
+    @Binding var layout: DashboardLayout
     @Environment(GlucoseStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var confirmSignOut = false
@@ -34,6 +35,8 @@ struct SettingsView: View {
                 } footer: {
                     Text("The target range shades the chart and drives time-in-range.")
                 }
+
+                DashboardModulesSection(layout: $layout, hasPump: store.pump != nil)
 
                 Section {
                     AlertRow(title: "Urgent low", symbol: AlertKind.urgentLow.symbol, color: Palette.urgentLow,
@@ -138,6 +141,7 @@ struct SettingsView: View {
                     Text("Don't treat based on Islet, and don't rely on its alerts. Keep the Dexcom app and its alarms on.")
                 }
             }
+            .environment(\.editMode, .constant(.active))
             .scrollContentBackground(.hidden)
             .background(Theme.groupedBackground)
             .navigationTitle("Settings")
@@ -276,5 +280,60 @@ private struct PushServerSection: View {
             Text("With a push server, Islet's alerts reach your Lock Screen and Apple Watch even when the app isn't running: the server polls Dexcom and starts and updates the Live Activity over Apple Push. Your Dexcom credentials are sent to it and stored encrypted. Without one, Live Activities only update while Islet is open or refreshing in the background.")
         }
         .task { await server.refreshStatus() }
+    }
+}
+
+private struct DashboardModulesSection: View {
+    @Binding var layout: DashboardLayout
+    let hasPump: Bool
+
+    var body: some View {
+        let modules = layout.available(hasPump: hasPump)
+        Section {
+            ForEach(modules, id: \.self) { module in
+                Toggle(isOn: $layout[visible: module]) {
+                    Label(module.title, systemImage: module.symbol)
+                }
+                .tint(Palette.accent)
+            }
+            .onMove { source, destination in
+                var reordered = modules
+                reordered.move(fromOffsets: source, toOffset: destination)
+                layout.reorder(reordered)
+            }
+            if !hasPump {
+                let pump = DashboardLayout.Module.pump
+                Toggle(isOn: .constant(false)) {
+                    Label(pump.title, systemImage: pump.symbol)
+                        .foregroundStyle(.secondary)
+                }
+                .disabled(true)
+                .accessibilityHint("Available when pump data is received.")
+            }
+        } header: {
+            Text("Home screen")
+        } footer: {
+            Text("Drag to reorder cards. Hiding a card leaves alerts and Live Activities unchanged.")
+        }
+    }
+}
+
+private extension DashboardLayout.Module {
+    var title: String {
+        switch self {
+        case .history: "History"
+        case .pump: "Pump"
+        case .timeInRange: "Time in Range"
+        case .liveActivity: "Live Activity"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .history: "chart.xyaxis.line"
+        case .pump: "syringe"
+        case .timeInRange: "chart.bar.xaxis"
+        case .liveActivity: "waveform.path.ecg"
+        }
     }
 }

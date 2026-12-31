@@ -4,6 +4,7 @@ import SwiftUI
 struct DashboardView: View {
     @Environment(GlucoseStore.self) private var store
     @AppStorage("chartRange") private var range: ChartRange = .h6
+    @AppStorage("dashboardLayout") private var layout = DashboardLayout()
     @State private var showSettings = false
 
     private var levelColor: Color {
@@ -36,12 +37,19 @@ struct DashboardView: View {
                         ErrorBanner(message: error)
                     }
 
-                    chartCard
-                    if let pump = store.pump {
-                        PumpCard(pump: pump)
+                    ForEach(layout.available(hasPump: store.pump != nil).filter { layout[visible: $0] }, id: \.self) { module in
+                        switch module {
+                        case .history:
+                            chartCard
+                        case .pump:
+                            if let pump = store.pump { PumpCard(pump: pump) }
+                        case .timeInRange:
+                            StatsCard(readings: store.readings, settings: store.settings, range: $range,
+                                      showsRangePicker: !layout[visible: .history])
+                        case .liveActivity:
+                            LiveActivityCard()
+                        }
                     }
-                    StatsCard(readings: store.readings, settings: store.settings, range: range)
-                    LiveActivityCard()
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 32)
@@ -61,7 +69,7 @@ struct DashboardView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showSettings) {
-                SettingsView()
+                SettingsView(layout: $layout)
             }
         }
     }
@@ -233,7 +241,8 @@ struct RangePicker: View {
 struct StatsCard: View {
     let readings: [GlucoseReading]
     let settings: IsletSettings
-    let range: ChartRange
+    @Binding var range: ChartRange
+    let showsRangePicker: Bool
 
     var body: some View {
         let cutoff = Date.now.addingTimeInterval(-range.interval)
@@ -246,9 +255,13 @@ struct StatsCard: View {
                     .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("Last \(range.rawValue) hours")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                if showsRangePicker {
+                    RangePicker(selection: $range)
+                } else {
+                    Text("Last \(range.rawValue) hours")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             if let stats {
