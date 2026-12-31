@@ -54,9 +54,13 @@ public struct AlertSettings: Codable, Equatable, Sendable {
     public var risingEnabled = true
     /// mg/dL per minute.
     public var riseRate = 2.0
+    public var riseMinEnabled = false
+    public var riseMin = 180 // mg/dL
     public var fallingEnabled = true
     /// mg/dL per minute (positive number).
     public var fallRate = 2.0
+    public var fallMaxEnabled = false
+    public var fallMax = 100 // mg/dL
     /// Keep the Live Activity up this long after every condition has cleared.
     public var clearAfterMinutes = 20
     /// Keep a Live Activity running at all times, not only during alerts.
@@ -80,8 +84,12 @@ public struct AlertSettings: Codable, Equatable, Sendable {
         high = try c.decodeIfPresent(Int.self, forKey: .high) ?? d.high
         risingEnabled = try c.decodeIfPresent(Bool.self, forKey: .risingEnabled) ?? d.risingEnabled
         riseRate = try c.decodeIfPresent(Double.self, forKey: .riseRate) ?? d.riseRate
+        riseMinEnabled = try c.decodeIfPresent(Bool.self, forKey: .riseMinEnabled) ?? d.riseMinEnabled
+        riseMin = try c.decodeIfPresent(Int.self, forKey: .riseMin) ?? d.riseMin
         fallingEnabled = try c.decodeIfPresent(Bool.self, forKey: .fallingEnabled) ?? d.fallingEnabled
         fallRate = try c.decodeIfPresent(Double.self, forKey: .fallRate) ?? d.fallRate
+        fallMaxEnabled = try c.decodeIfPresent(Bool.self, forKey: .fallMaxEnabled) ?? d.fallMaxEnabled
+        fallMax = try c.decodeIfPresent(Int.self, forKey: .fallMax) ?? d.fallMax
         clearAfterMinutes = try c.decodeIfPresent(Int.self, forKey: .clearAfterMinutes) ?? d.clearAfterMinutes
         alwaysOn = try c.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? d.alwaysOn
         pumpAlarmEnabled = try c.decodeIfPresent(Bool.self, forKey: .pumpAlarmEnabled) ?? d.pumpAlarmEnabled
@@ -150,10 +158,12 @@ public enum AlertEngine {
         if let rate = GlucoseMath.rate(readings) {
             let rise = settings.riseRate - min(rateClearMargin, settings.riseRate / 4)
             let fall = settings.fallRate - min(rateClearMargin, settings.fallRate / 4)
-            if settings.risingEnabled, rate >= settings.riseRate || (was.contains(.risingFast) && rate >= rise) {
+            if settings.risingEnabled, !settings.riseMinEnabled || v >= settings.riseMin,
+               rate >= settings.riseRate || (was.contains(.risingFast) && rate >= rise) {
                 result.append(.risingFast)
             }
-            if settings.fallingEnabled, rate <= -settings.fallRate || (was.contains(.fallingFast) && rate <= -fall) {
+            if settings.fallingEnabled, !settings.fallMaxEnabled || v <= settings.fallMax,
+               rate <= -settings.fallRate || (was.contains(.fallingFast) && rate <= -fall) {
                 result.append(.fallingFast)
             }
         }

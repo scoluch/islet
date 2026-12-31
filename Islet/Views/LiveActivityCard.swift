@@ -91,8 +91,14 @@ struct LiveActivityCard: View {
         if alerts.urgentLowEnabled { items.append(("Below \(unit.format(alerts.urgentLow))", Palette.urgentLow)) }
         if alerts.lowEnabled { items.append(("Below \(unit.format(alerts.low))", Palette.low)) }
         if alerts.highEnabled { items.append(("Above \(unit.format(alerts.high))", Palette.high)) }
-        if alerts.fallingEnabled { items.append(("Falling \(unit.formatRate(alerts.fallRate).replacingOccurrences(of: "+", with: ""))", Palette.low)) }
-        if alerts.risingEnabled { items.append(("Rising \(unit.formatRate(alerts.riseRate).replacingOccurrences(of: "+", with: ""))", Palette.high)) }
+        if alerts.fallingEnabled {
+            let limit = alerts.fallMaxEnabled ? " · ≤ \(unit.format(alerts.fallMax))" : ""
+            items.append(("Falling \(unit.formatRate(alerts.fallRate).replacingOccurrences(of: "+", with: ""))\(limit)", Palette.low))
+        }
+        if alerts.risingEnabled {
+            let limit = alerts.riseMinEnabled ? " · ≥ \(unit.format(alerts.riseMin))" : ""
+            items.append(("Rising \(unit.formatRate(alerts.riseRate).replacingOccurrences(of: "+", with: ""))\(limit)", Palette.high))
+        }
         return items
     }
 }

@@ -47,6 +47,32 @@ import Testing
         #expect(!urgent.contains(.low))
     }
 
+    @Test func fastReadingLimits() throws {
+        var s = try JSONDecoder().decode(AlertSettings.self, from: Data("{}".utf8))
+        #expect(!s.fallMaxEnabled && !s.riseMinEnabled)
+        s.fallMaxEnabled = true
+        s.riseMinEnabled = true
+        s.fallMax = 100
+        s.riseMin = 160
+        let saved = try JSONEncoder().encode(s)
+        #expect(try JSONDecoder().decode(AlertSettings.self, from: saved) == s)
+        for offset in -1...1 {
+            let fall = series([136, 124, 112, 100 + offset])
+            let rise = series([124, 136, 148, 160 + offset])
+            for previous: [AlertKind] in [[], [.fallingFast, .risingFast]] {
+                #expect(AlertEngine.evaluate(fall, settings: s, now: now, previous: previous).contains(.fallingFast) == (offset <= 0))
+                #expect(AlertEngine.evaluate(rise, settings: s, now: now, previous: previous).contains(.risingFast) == (offset >= 0))
+            }
+        }
+        #expect(AlertEngine.evaluate(series([101, 100]), settings: s, now: now).isEmpty)
+        #expect(AlertEngine.evaluate(series([159, 160]), settings: s, now: now).isEmpty)
+        s.fallMaxEnabled = false
+        #expect(AlertEngine.evaluate(series([130, 115]), settings: s, now: now) == [.fallingFast])
+        #expect(AlertEngine.evaluate(series([130, 145]), settings: s, now: now).isEmpty)
+        s.riseMinEnabled = false
+        #expect(AlertEngine.evaluate(series([130, 145]), settings: s, now: now) == [.risingFast])
+    }
+
     @Test func detectsRapidChanges() {
         let s = AlertSettings()
         #expect(AlertEngine.evaluate(series([100, 112, 125, 138]), settings: s, now: now) == [.risingFast])
