@@ -22,6 +22,26 @@ describe("alert engine (mirrors IsletKit AlertTests)", () => {
     expect(urgent).not.toContain("low");
   });
 
+  it("applies inclusive current-reading limits independently, including to active alerts", () => {
+    const limits = normalizeSettings({ alerts: {
+      fallMaxEnabled: true, fallMax: 100, riseMinEnabled: true, riseMin: 160,
+    }}).alerts;
+    for (const offset of [-1, 0, 1]) {
+      const fall = series([136, 124, 112, 100 + offset]);
+      const rise = series([124, 136, 148, 160 + offset]);
+      for (const active of [false, true]) {
+        expect(evaluate(fall, limits, NOW, active ? ["fallingFast"] : [])).toEqual(offset <= 0 ? ["fallingFast"] : []);
+        expect(evaluate(rise, limits, NOW, active ? ["risingFast"] : [])).toEqual(offset >= 0 ? ["risingFast"] : []);
+      }
+    }
+    expect(evaluate(series([101, 100]), limits, NOW)).toEqual([]);
+    expect(evaluate(series([159, 160]), limits, NOW)).toEqual([]);
+    const onlyRiseLimited = { ...limits, fallMaxEnabled: false };
+    expect(evaluate(series([130, 115]), onlyRiseLimited, NOW)).toEqual(["fallingFast"]);
+    expect(evaluate(series([130, 145]), onlyRiseLimited, NOW)).toEqual([]);
+    expect(evaluate(series([130, 145]), { ...limits, riseMinEnabled: false }, NOW)).toEqual(["risingFast"]);
+  });
+
   it("detects rapid changes", () => {
     expect(evaluate(series([100, 112, 125, 138]), s, NOW)).toEqual(["risingFast"]);
     expect(evaluate(series([150, 138, 126, 114]), s, NOW)).toEqual(["fallingFast"]);

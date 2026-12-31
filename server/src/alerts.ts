@@ -44,8 +44,12 @@ export interface AlertSettings {
   high: number;
   risingEnabled: boolean;
   riseRate: number;
+  riseMinEnabled: boolean;
+  riseMin: number;
   fallingEnabled: boolean;
   fallRate: number;
+  fallMaxEnabled: boolean;
+  fallMax: number;
   clearAfterMinutes: number;
   alwaysOn: boolean;
   /** Alarms and malfunctions the pump raises (occlusion, empty cartridge, ...). */
@@ -77,8 +81,12 @@ export const DEFAULT_SETTINGS: Settings = {
     high: 220,
     risingEnabled: true,
     riseRate: 2,
+    riseMinEnabled: false,
+    riseMin: 180,
     fallingEnabled: true,
     fallRate: 2,
+    fallMaxEnabled: false,
+    fallMax: 100,
     clearAfterMinutes: 20,
     alwaysOn: false,
     pumpAlarmEnabled: true,
@@ -165,8 +173,10 @@ export function evaluate(readings: Reading[], s: AlertSettings, now: number, pre
   if (r !== null) {
     const rise = s.riseRate - Math.min(RATE_CLEAR_MARGIN, s.riseRate / 4);
     const fall = s.fallRate - Math.min(RATE_CLEAR_MARGIN, s.fallRate / 4);
-    if (s.risingEnabled && (r >= s.riseRate || (was("risingFast") && r >= rise))) result.push("risingFast");
-    if (s.fallingEnabled && (r <= -s.fallRate || (was("fallingFast") && r <= -fall))) result.push("fallingFast");
+    if (s.risingEnabled && (!s.riseMinEnabled || v >= s.riseMin) &&
+        (r >= s.riseRate || (was("risingFast") && r >= rise))) result.push("risingFast");
+    if (s.fallingEnabled && (!s.fallMaxEnabled || v <= s.fallMax) &&
+        (r <= -s.fallRate || (was("fallingFast") && r <= -fall))) result.push("fallingFast");
   }
   return result.sort((a, b) => ALERT_KINDS.indexOf(a) - ALERT_KINDS.indexOf(b));
 }

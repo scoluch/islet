@@ -54,10 +54,22 @@ struct SettingsView: View {
                     AlertRow(title: "Falling fast", symbol: AlertKind.fallingFast.symbol, color: Palette.low,
                              isOn: $store.settings.alerts.fallingEnabled) {
                         RateStepper(value: $store.settings.alerts.fallRate, unit: unit)
+                        Toggle("Limit by current reading", isOn: $store.settings.alerts.fallMaxEnabled.animation(.snappy))
+                            .tint(Palette.low)
+                        if store.settings.alerts.fallMaxEnabled {
+                            ValueStepper(title: "At or below", value: $store.settings.alerts.fallMax,
+                                         range: 40...400, step: step, unit: unit)
+                        }
                     }
                     AlertRow(title: "Rising fast", symbol: AlertKind.risingFast.symbol, color: Palette.high,
                              isOn: $store.settings.alerts.risingEnabled) {
                         RateStepper(value: $store.settings.alerts.riseRate, unit: unit)
+                        Toggle("Limit by current reading", isOn: $store.settings.alerts.riseMinEnabled.animation(.snappy))
+                            .tint(Palette.high)
+                        if store.settings.alerts.riseMinEnabled {
+                            ValueStepper(title: "At or above", value: $store.settings.alerts.riseMin,
+                                         range: 40...400, step: step, unit: unit)
+                        }
                     }
                     if showsPumpAlerts {
                         AlertRow(title: "Pump alarm", symbol: AlertKind.pumpAlarm.symbol, color: Palette.color(for: .pumpAlarm),
